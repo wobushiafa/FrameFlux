@@ -7,7 +7,7 @@
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <PackageId>FrameFlux.FFmpeg.NativeAssets.Linux</PackageId>
     <Description>Linux native FFmpeg runtime assets for FrameFlux.</Description>
-    <PackageTags>media;ffmpeg;native;linux;linux-x64;linux-arm64</PackageTags>
+    <PackageTags>media;ffmpeg;native;linux;linux-x64;linux-arm64;linux-x86;linux-arm</PackageTags>
     <PackageLicenseExpression></PackageLicenseExpression>
     <PackageLicenseFile>FFMPEG-LICENSE.txt</PackageLicenseFile>
   </PropertyGroup>
@@ -16,12 +16,20 @@
     <None Include="..\..\native\licenses\FFMPEG-SOURCE.txt" Pack="true" PackagePath="\" />
     <None Include="..\..\native\build\linux\*" Pack="true" PackagePath="source-build\linux" />
     <None Include="..\..\native\build\linux-arm64\*" Pack="true" PackagePath="source-build\linux-arm64" />
+    <None Include="..\..\native\build\linux-x86\*" Pack="true" PackagePath="source-build\linux-x86" />
+    <None Include="..\..\native\build\linux-arm\*" Pack="true" PackagePath="source-build\linux-arm" />
     <None Include="..\..\native\artifacts\runtimes\linux-x64\native\*"
           Pack="true"
           PackagePath="runtimes\linux-x64\native" />
     <None Include="..\..\native\artifacts\runtimes\linux-arm64\native\*"
           Pack="true"
           PackagePath="runtimes\linux-arm64\native" />
+    <None Include="..\..\native\artifacts\runtimes\linux-x86\native\*"
+          Pack="true"
+          PackagePath="runtimes\linux-x86\native" />
+    <None Include="..\..\native\artifacts\runtimes\linux-arm\native\*"
+          Pack="true"
+          PackagePath="runtimes\linux-arm\native" />
   </ItemGroup>
   <Import Project="..\..\native\build\NativePackageSources.targets" />
 </Project>

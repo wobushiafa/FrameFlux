@@ -35,5 +35,19 @@
                                    ..\..\native\artifacts\runtimes\android-x64\native\libswscale.so"
                           Link="lib\x86_64\%(Filename)%(Extension)"
                           FrameFluxValidatePageAlignment="true" />
+    <AndroidNativeLibrary Include="..\..\native\artifacts\runtimes\android-arm\native\libavcodec_neon.so;
+                                   ..\..\native\artifacts\runtimes\android-arm\native\libavfilter_neon.so;
+                                   ..\..\native\artifacts\runtimes\android-arm\native\libavformat_neon.so;
+                                   ..\..\native\artifacts\runtimes\android-arm\native\libavutil_neon.so;
+                                   ..\..\native\artifacts\runtimes\android-arm\native\libswresample_neon.so;
+                                   ..\..\native\artifacts\runtimes\android-arm\native\libswscale_neon.so"
+                          Link="lib\armeabi-v7a\%(Filename)%(Extension)" />
+    <AndroidNativeLibrary Include="..\..\native\artifacts\runtimes\android-x86\native\libavcodec.so;
+                                   ..\..\native\artifacts\runtimes\android-x86\native\libavfilter.so;
+                                   ..\..\native\artifacts\runtimes\android-x86\native\libavformat.so;
+                                   ..\..\native\artifacts\runtimes\android-x86\native\libavutil.so;
+                                   ..\..\native\artifacts\runtimes\android-x86\native\libswresample.so;
+                                   ..\..\native\artifacts\runtimes\android-x86\native\libswscale.so"
+                          Link="lib\x86\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

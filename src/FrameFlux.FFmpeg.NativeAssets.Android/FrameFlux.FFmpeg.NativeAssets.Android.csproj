@@ -7,7 +7,7 @@
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <PackageId>FrameFlux.FFmpeg.NativeAssets.Android</PackageId>
     <Description>Android native FFmpeg runtime assets for FrameFlux.</Description>
-    <PackageTags>media;ffmpeg;native;android</PackageTags>
+    <PackageTags>media;ffmpeg;native;android;android-arm64;android-x64;android-arm;android-x86</PackageTags>
     <PackageLicenseExpression></PackageLicenseExpression>
     <PackageLicenseFile>FFMPEG-LICENSE.txt</PackageLicenseFile>
     <FrameFluxValidateAndroidPageAlignment>true</FrameFluxValidateAndroidPageAlignment>
@@ -39,6 +39,22 @@
           Pack="true"
           PackagePath="runtimes\android-x64\native"
           FrameFluxValidatePageAlignment="true" />
+    <None Include="..\..\native\artifacts\runtimes\android-arm\native\libavcodec_neon.so;
+                   ..\..\native\artifacts\runtimes\android-arm\native\libavfilter_neon.so;
+                   ..\..\native\artifacts\runtimes\android-arm\native\libavformat_neon.so;
+                   ..\..\native\artifacts\runtimes\android-arm\native\libavutil_neon.so;
+                   ..\..\native\artifacts\runtimes\android-arm\native\libswresample_neon.so;
+                   ..\..\native\artifacts\runtimes\android-arm\native\libswscale_neon.so"
+          Pack="true"
+          PackagePath="runtimes\android-arm\native" />
+    <None Include="..\..\native\artifacts\runtimes\android-x86\native\libavcodec.so;
+                   ..\..\native\artifacts\runtimes\android-x86\native\libavfilter.so;
+                   ..\..\native\artifacts\runtimes\android-x86\native\libavformat.so;
+                   ..\..\native\artifacts\runtimes\android-x86\native\libavutil.so;
+                   ..\..\native\artifacts\runtimes\android-x86\native\libswresample.so;
+                   ..\..\native\artifacts\runtimes\android-x86\native\libswscale.so"
+          Pack="true"
+          PackagePath="runtimes\android-x86\native" />
     <None Include="FrameFlux.FFmpeg.NativeAssets.Android.targets"
           Pack="true"
           PackagePath="buildTransitive\FrameFlux.FFmpeg.NativeAssets.Android.targets" />

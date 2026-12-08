@@ -15,17 +15,22 @@ LGPL and GPL texts, provenance, reproduction instructions and build records.
 The GPL text is included because the LGPL incorporates GPL terms; it does
 not mean these builds enable FFmpeg's GPL-only components.
 
-- Windows x64: MinGW-w64 GCC 13.2, D3D11VA/DXVA2 and Schannel. MinGW runtime
-  notices are included. FFmpegKit and external codecs are not bundled.
-- Linux x64: Ubuntu 22.04, GCC 11.4, glibc 2.35 baseline, VAAPI, libdrm and
+- Windows x64/x86/ARM64: MinGW-w64 GCC (x64/x86) and llvm-mingw 20261202 UCRT
+  Clang (ARM64), D3D11VA/DXVA2 and Schannel, with runtimes linked statically.
+  MinGW-w64 and llvm-mingw notices are included. FFmpegKit and external codecs
+  are not bundled.
+- Linux x64/x86: Ubuntu 22.04, GCC 11.4, glibc 2.35 baseline, VAAPI, libdrm and
   GnuTLS. libva, libva-drm, libdrm and GnuTLS are dynamic system dependencies.
-- Linux ARM64: software-decoding build using GCC 15 and the Debian
-  2.36-8cross1 cross sysroot; highest required glibc symbol version is 2.35.
-- Android arm64/x64: NDK 27.3.13750724, API 24, FFmpegKitNext 9.0.0 build
-  scripts at commit 5e51b2da4c3593c0f2f9b49f53eeb497d93e39d3 with the included
-  local patch. Corresponding FFmpegKitNext scripts and cpu_features 0.11.0
-  source are included. The static ndk_compat component is Apache 2.0 licensed;
-  its license is included. All packaged ELF LOAD segments meet 16 KB alignment.
+- Linux ARM64/ARM32 (`armhf`): software-decoding builds with highest required
+  glibc symbol version 2.35 (ARM64 using GCC 15 and Debian 2.36-8cross1 sysroot;
+  ARM32 using Ubuntu 22.04 `arm-linux-gnueabihf` GCC 11.4).
+- Android arm64/x64/arm/x86: NDK 27.3.13750724, API 24, FFmpegKitNext 9.0.0
+  build scripts at commit 5e51b2da4c3593c0f2f9b49f53eeb497d93e39d3 with the
+  included local patch. Corresponding FFmpegKitNext scripts and cpu_features
+  0.11.0 source are included. The static ndk_compat component is Apache 2.0
+  licensed; its license is included. Packaged 64-bit ELF LOAD segments
+  (`arm64-v8a` and `x86_64`) meet 16 KB alignment; 32-bit ABIs (`armeabi-v7a`
+  NEON and `x86`) use standard 4 KB alignment.
 
 See native/licenses/FFMPEG-SOURCE.txt, native/build, and the package's source
 and source-build directories for exact configurations and checksums. Runtime
@@ -37,5 +42,5 @@ licenses' requirements for their distribution.
 
 The earlier Windows/Linux builds enabled GPL and version3 and must be treated
 as GPLv3-or-later. They are replaced by the FFmpeg 9 packages described above.
-Older Android 32-bit and wrapper libraries remain in the repository for history
-but are excluded from the published Android package, as is libc++_shared.so.
+FFmpegKit wrapper libraries and `libc++_shared.so` remain excluded from the
+published Android package.

@@ -1,11 +1,12 @@
-FFmpeg 9.0.1 native libraries built with FFmpegKitNext 9.0.0.
+FFmpeg 9.0.1 native libraries built with FFmpegKitNext 9.0.0 and direct FFmpeg Docker builds.
 Build repository: https://github.com/arthenica/ffmpeg-kit-next
 Local build source commit: 5e51b2da4c3593c0f2f9b49f53eeb497d93e39d3
-FFmpeg source tag: n9.0.1 from https://github.com/arthenica/FFmpeg
-Android build: prebuilt/bundle-android-aar-24-maven, NDK 27.3.13750724, API 24.
-Android package ABIs: arm64-v8a and x86_64, with 16 KB ELF LOAD alignment.
-It includes six directly loaded FFmpeg shared libraries, without FFmpegKit,
-avdevice, 32-bit assets or libc++_shared.so. Build records are in source-build/android.
+FFmpeg source tag: n9.0.1 from https://github.com/arthenica/FFmpeg (commit bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa)
+Android build: NDK 27.3.13750724, API 24.
+Android package ABIs: arm64-v8a and x86_64 (16 KB ELF LOAD alignment), plus
+armeabi-v7a NEON (android-arm) and x86 (android-x86) with standard 4 KB alignment.
+It includes six directly loaded FFmpeg shared libraries per ABI, without FFmpegKit,
+avdevice, or libc++_shared.so. Build records are in source-build/android.
 The static ndk_compat component uses arthenica/cpu_features v0.11.0,
 commit 81d13c49649f0714dd41fb56bb246398b6584085, under Apache 2.0.
 Linux ARM64 build: FFmpeg source tag n9.0.1 (commit bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa),
@@ -14,7 +15,6 @@ libc6-arm64-cross/libc6-dev-arm64-cross 2.36-8cross1 sysroot.
 Configuration: --target-os=linux --arch=aarch64 --enable-cross-compile
 --cross-prefix=aarch64-linux-gnu- --enable-shared --disable-static --enable-version3
 --disable-programs --disable-doc --disable-debug --disable-autodetect.
-Build with make, then use the six versioned FFmpeg shared libraries from the build.
 This ARM64 build uses FFmpeg's software decoders and has no VAAPI or platform-specific
 hardware acceleration enabled.
 The Android builder has local changes recorded in FFMPEG-KIT-NEXT-LOCAL.patch. Apply with git apply --unidiff-zero.
@@ -34,7 +34,26 @@ Configuration: --prefix=/out --target-os=linux --arch=x86_64
 --disable-debug --disable-avdevice --disable-autodetect --enable-pthreads
 --enable-network --enable-vaapi --enable-libdrm --enable-gnutls.
 Target systems supply libva 2.14+, libva-drm, libdrm, GnuTLS 3.7.3+ and glibc 2.35+.
-No --enable-gpl or --enable-nonfree is used; external runtimes are dynamically
+
+Linux x86 build: FFmpeg n9.0.1 directly from the included source archive,
+without FFmpegKit. Ubuntu 22.04, GCC 11.4 multilib (-m32), NASM 2.15.05, glibc baseline 2.35.
+Build recipe and records: source-build/linux-x86 (native/build/linux-x86 in the repository).
+Configuration: --prefix=/out --target-os=linux --arch=x86 --extra-cflags=-m32 --extra-ldflags=-m32
+--enable-shared --disable-static --enable-version3 --disable-programs --disable-doc
+--disable-debug --disable-avdevice --disable-autodetect --enable-pthreads
+--enable-network --enable-vaapi --enable-libdrm --enable-gnutls.
+Target 32-bit x86 systems supply libva 2.14+, libva-drm, libdrm, GnuTLS 3.7.3+ and glibc 2.35+.
+
+Linux ARM32 (armhf) build: FFmpeg n9.0.1 directly from the included source archive,
+without FFmpegKit. Ubuntu 22.04, arm-linux-gnueabihf GCC 11.4, glibc baseline 2.35.
+Build recipe and records: source-build/linux-arm (native/build/linux-arm in the repository).
+Configuration: --prefix=/out --target-os=linux --arch=arm --enable-cross-compile
+--cross-prefix=arm-linux-gnueabihf- --enable-shared --disable-static --enable-version3
+--disable-programs --disable-doc --disable-debug --disable-avdevice
+--disable-autodetect --enable-pthreads --enable-network.
+Software-decoding build with runtime ARM VFP/NEON/Thumb CPU detection and glibc 2.35+.
+
+No --enable-gpl or --enable-nonfree is used; external Linux runtimes are dynamically
 linked system dependencies and are not redistributed inside the NuGet package.
 
 Windows x64 build: FFmpeg source tag n9.0.1, commit
@@ -51,6 +70,29 @@ Configuration: --prefix=/out --target-os=mingw32 --arch=x86_64 --enable-cross-co
 --extra-ldflags=-static-libgcc.
 Before make, prepend -L/static-runtime to ffbuild/config.mak LDFLAGS, with
 libwinpthread.a and its libpthread.a alias from the MinGW toolchain staged in
-/static-runtime. This links
-MinGW's clock_gettime/nanosleep support statically without an extra runtime DLL.
-No --enable-gpl or --enable-nonfree is used; the Windows DLLs are LGPLv3-or-later.
+/static-runtime.
+
+Windows x86 build: FFmpeg source tag n9.0.1, commit
+bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa, built directly without FFmpegKit.
+Build recipe: native/build/windows-x86/Dockerfile and native/build/windows-x86/README.md
+(included in the Windows NuGet package under source-build/windows-x86).
+Toolchain: Ubuntu 24.04 MinGW-w64 i686 GCC 13.3.0, NASM 2.16.01, static libgcc and libwinpthread.
+Configuration: --prefix=/out --target-os=mingw32 --arch=x86 --enable-cross-compile
+--cross-prefix=i686-w64-mingw32- --cc=i686-w64-mingw32-gcc-posix
+--enable-shared --disable-static --enable-version3 --disable-programs --disable-doc
+--disable-debug --disable-avdevice --disable-autodetect --enable-w32threads
+--enable-network --enable-d3d11va --enable-dxva2 --enable-schannel
+--extra-ldflags=-static-libgcc.
+
+Windows ARM64 build: FFmpeg source tag n9.0.1, commit
+bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa, built directly without FFmpegKit.
+Build recipe: native/build/windows-arm64/Dockerfile and native/build/windows-arm64/README.md
+(included in the Windows NuGet package under source-build/windows-arm64).
+Toolchain: llvm-mingw 20261202 (UCRT, aarch64-w64-mingw32-clang), static libgcc/libstdc++/libwinpthread.
+Configuration: --prefix=/out --target-os=mingw32 --arch=aarch64 --enable-cross-compile
+--cross-prefix=aarch64-w64-mingw32- --cc=aarch64-w64-mingw32-clang
+--enable-shared --disable-static --enable-version3 --disable-programs --disable-doc
+--disable-debug --disable-avdevice --disable-autodetect --disable-filter=gfxcapture
+--enable-w32threads --enable-network --enable-d3d11va --enable-dxva2 --enable-schannel
+--extra-ldflags="-static-libgcc -static-libstdc++".
+No --enable-gpl or --enable-nonfree is used; all Windows DLLs are LGPLv3-or-later.

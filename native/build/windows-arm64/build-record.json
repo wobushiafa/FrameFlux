@@ -1,0 +1,47 @@
+{
+  "rid": "win-arm64",
+  "libraries": {
+    "avcodec": {
+      "file": "avcodec-63.dll",
+      "version": "63.1.101",
+      "license": "LGPL version 3 or later",
+      "configuration": "--prefix=/out --target-os=mingw32 --arch=aarch64 --enable-cross-compile --cross-prefix=aarch64-w64-mingw32- --cc=aarch64-w64-mingw32-clang --ar=aarch64-w64-mingw32-ar --ranlib=aarch64-w64-mingw32-ranlib --strip=aarch64-w64-mingw32-strip --nm=aarch64-w64-mingw32-nm --enable-shared --disable-static --enable-version3 --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-autodetect --disable-filter=gfxcapture --enable-w32threads --enable-network --enable-d3d11va --enable-dxva2 --enable-schannel --extra-ldflags='-static-libgcc -static-libstdc++'",
+      "sha256": "1026bfdb4cf93cb056a728ca2e9d45edc9c1a65cb4559cdd1d495c515768c275"
+    },
+    "avfilter": {
+      "file": "avfilter-12.dll",
+      "version": "12.1.101",
+      "license": "LGPL version 3 or later",
+      "configuration": "--prefix=/out --target-os=mingw32 --arch=aarch64 --enable-cross-compile --cross-prefix=aarch64-w64-mingw32- --cc=aarch64-w64-mingw32-clang --ar=aarch64-w64-mingw32-ar --ranlib=aarch64-w64-mingw32-ranlib --strip=aarch64-w64-mingw32-strip --nm=aarch64-w64-mingw32-nm --enable-shared --disable-static --enable-version3 --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-autodetect --disable-filter=gfxcapture --enable-w32threads --enable-network --enable-d3d11va --enable-dxva2 --enable-schannel --extra-ldflags='-static-libgcc -static-libstdc++'",
+      "sha256": "6228b13844458421228a0618e8e9ae1a0cf0698d91e9285619fc08e933d44dd2"
+    },
+    "avformat": {
+      "file": "avformat-63.dll",
+      "version": "63.1.101",
+      "license": "LGPL version 3 or later",
+      "configuration": "--prefix=/out --target-os=mingw32 --arch=aarch64 --enable-cross-compile --cross-prefix=aarch64-w64-mingw32- --cc=aarch64-w64-mingw32-clang --ar=aarch64-w64-mingw32-ar --ranlib=aarch64-w64-mingw32-ranlib --strip=aarch64-w64-mingw32-strip --nm=aarch64-w64-mingw32-nm --enable-shared --disable-static --enable-version3 --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-autodetect --disable-filter=gfxcapture --enable-w32threads --enable-network --enable-d3d11va --enable-dxva2 --enable-schannel --extra-ldflags='-static-libgcc -static-libstdc++'",
+      "sha256": "37b3479f54351f7512544cf9bc613da3aca85b462231b1f979f65b1c836cc609"
+    },
+    "avutil": {
+      "file": "avutil-61.dll",
+      "version": "61.1.101",
+      "license": "LGPL version 3 or later",
+      "configuration": "--prefix=/out --target-os=mingw32 --arch=aarch64 --enable-cross-compile --cross-prefix=aarch64-w64-mingw32- --cc=aarch64-w64-mingw32-clang --ar=aarch64-w64-mingw32-ar --ranlib=aarch64-w64-mingw32-ranlib --strip=aarch64-w64-mingw32-strip --nm=aarch64-w64-mingw32-nm --enable-shared --disable-static --enable-version3 --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-autodetect --disable-filter=gfxcapture --enable-w32threads --enable-network --enable-d3d11va --enable-dxva2 --enable-schannel --extra-ldflags='-static-libgcc -static-libstdc++'",
+      "sha256": "a9202ba12a8d73dc6c51240c1930fd34988e45ecb3e4a6b3f0e92d3ebc46ad69"
+    },
+    "swresample": {
+      "file": "swresample-7.dll",
+      "version": "7.1.101",
+      "license": "LGPL version 3 or later",
+      "configuration": "--prefix=/out --target-os=mingw32 --arch=aarch64 --enable-cross-compile --cross-prefix=aarch64-w64-mingw32- --cc=aarch64-w64-mingw32-clang --ar=aarch64-w64-mingw32-ar --ranlib=aarch64-w64-mingw32-ranlib --strip=aarch64-w64-mingw32-strip --nm=aarch64-w64-mingw32-nm --enable-shared --disable-static --enable-version3 --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-autodetect --disable-filter=gfxcapture --enable-w32threads --enable-network --enable-d3d11va --enable-dxva2 --enable-schannel --extra-ldflags='-static-libgcc -static-libstdc++'",
+      "sha256": "e877f44beb30439ad864b35919800a3ccbda04184091329a2cdfbd39a0204023"
+    },
+    "swscale": {
+      "file": "swscale-10.dll",
+      "version": "10.1.101",
+      "license": "LGPL version 3 or later",
+      "configuration": "--prefix=/out --target-os=mingw32 --arch=aarch64 --enable-cross-compile --cross-prefix=aarch64-w64-mingw32- --cc=aarch64-w64-mingw32-clang --ar=aarch64-w64-mingw32-ar --ranlib=aarch64-w64-mingw32-ranlib --strip=aarch64-w64-mingw32-strip --nm=aarch64-w64-mingw32-nm --enable-shared --disable-static --enable-version3 --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-autodetect --disable-filter=gfxcapture --enable-w32threads --enable-network --enable-d3d11va --enable-dxva2 --enable-schannel --extra-ldflags='-static-libgcc -static-libstdc++'",
+      "sha256": "409339c7206f45abc140cc1468fc4d777bd95e346dee34669077c0ca6f7f45db"
+    }
+  }
+}

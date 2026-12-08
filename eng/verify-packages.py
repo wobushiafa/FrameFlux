@@ -15,9 +15,24 @@ managed = {
     "FrameFlux.Avalonia.Windows", "FrameFlux.Avalonia.Linux", "FrameFlux.Avalonia.Android",
 }
 native_rids = {
-    "FrameFlux.FFmpeg.NativeAssets.Windows": ["win-x64"],
-    "FrameFlux.FFmpeg.NativeAssets.Linux": ["linux-x64", "linux-arm64"],
-    "FrameFlux.FFmpeg.NativeAssets.Android": ["android-arm64", "android-x64"],
+    "FrameFlux.FFmpeg.NativeAssets.Windows": ["win-x64", "win-x86", "win-arm64"],
+    "FrameFlux.FFmpeg.NativeAssets.Linux": ["linux-x64", "linux-arm64", "linux-x86", "linux-arm"],
+    "FrameFlux.FFmpeg.NativeAssets.Android": ["android-arm64", "android-x64", "android-arm", "android-x86"],
+}
+win_machines = {
+    "win-x64": 0x8664,
+    "win-x86": 0x014C,
+    "win-arm64": 0xAA64,
+}
+elf_specs = {
+    "linux-x64": (2, 62),
+    "linux-arm64": (2, 183),
+    "linux-x86": (1, 3),
+    "linux-arm": (1, 40),
+    "android-arm64": (2, 183),
+    "android-x64": (2, 62),
+    "android-arm": (1, 40),
+    "android-x86": (1, 3),
 }
 source_hashes = {
     "source/ffmpeg-9.0.1.tar.gz": "fb1931fd4eb29297ee1c1017a24f800c4d8fbea35b4f2aaeb28308a48a9149b4",
@@ -61,9 +76,14 @@ for path in sorted(directory.glob("*.nupkg")):
             expected = set()
             for rid in native_rids[identity]:
                 for component, major in components.items():
-                    filename = (f"{component}-{major}.dll" if rid.startswith("win") else
-                                f"lib{component}.so" if rid.startswith("android") else
-                                f"lib{component}.so.{major}")
+                    if rid.startswith("win"):
+                        filename = f"{component}-{major}.dll"
+                    elif rid == "android-arm":
+                        filename = f"lib{component}_neon.so"
+                    elif rid.startswith("android"):
+                        filename = f"lib{component}.so"
+                    else:
+                        filename = f"lib{component}.so.{major}"
                     name = f"runtimes/{rid}/native/{filename}"
                     expected.add(name)
                     data = package.read(name)
@@ -71,20 +91,34 @@ for path in sorted(directory.glob("*.nupkg")):
                     if rid.startswith("win"):
                         pe_offset = struct.unpack_from("<I", data, 60)[0]
                         assert data[pe_offset:pe_offset + 4] == b"PE\0\0"
-                        assert struct.unpack_from("<H", data, pe_offset + 4)[0] == 0x8664
+                        assert struct.unpack_from("<H", data, pe_offset + 4)[0] == win_machines[rid], (
+                            f"Wrong PE machine for {name}"
+                        )
                     else:
-                        assert data[:6] == b"\x7fELF\x02\x01", f"Expected 64-bit little-endian ELF: {name}"
-                        assert struct.unpack_from("<H", data, 18)[0] == (183 if "arm64" in rid else 62)
+                        expected_class, expected_machine = elf_specs[rid]
+                        assert data[:4] == b"\x7fELF" and data[4] == expected_class and data[5] == 1, (
+                            f"Unexpected ELF class/endianness: {name}"
+                        )
+                        assert struct.unpack_from("<H", data, 18)[0] == expected_machine, (
+                            f"Unexpected ELF machine for {name}"
+                        )
                         if rid.startswith("linux"):
                             versions_required = [(int(a), int(b)) for a, b in re.findall(rb"GLIBC_(\d+)\.(\d+)", data)]
                             assert not versions_required or max(versions_required) <= (2, 35), f"glibc too new: {name}"
-                        else:
+                        elif expected_class == 2:
                             offset = struct.unpack_from("<Q", data, 32)[0]
                             size, count = struct.unpack_from("<HH", data, 54)
                             alignments = [struct.unpack_from("<Q", data, offset + index * size + 48)[0]
                                           for index in range(count)
                                           if struct.unpack_from("<I", data, offset + index * size)[0] == 1]
-                            assert alignments and min(alignments) >= 16384, f"Android LOAD alignment: {name}"
+                            assert alignments and min(alignments) >= 16384, f"Android 64-bit LOAD alignment: {name}"
+                        else:
+                            offset = struct.unpack_from("<I", data, 28)[0]
+                            size, count = struct.unpack_from("<HH", data, 42)
+                            alignments = [struct.unpack_from("<I", data, offset + index * size + 28)[0]
+                                          for index in range(count)
+                                          if struct.unpack_from("<I", data, offset + index * size)[0] == 1]
+                            assert alignments and min(alignments) >= 4096, f"Android 32-bit LOAD alignment: {name}"
             assert set(binaries) == expected, f"Wrong native file set: {identity}"
             assert any(name.startswith("source-build/") for name in names), f"Missing build records: {identity}"
         print(f"Verified {identity} {version}")
