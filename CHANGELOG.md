@@ -2,6 +2,22 @@
 
 All notable changes to FrameFlux are documented in this file.
 
+## [0.2.1] - 2026-12-08
+
+### Added
+
+- Expanded FFmpeg 9.0.1 (LGPL-3.0-or-later) native asset packages from 5 RIDs to 11 RIDs across Windows, Linux, and Android:
+  - **Android** (`FrameFlux.FFmpeg.NativeAssets.Android`): Added 32-bit `android-arm` (`armeabi-v7a` NEON) and `android-x86` (`x86`) libraries built with FFmpegKitNext 9.0.0 and Android NDK 27.3.13750724 (API 24), replacing legacy FFmpeg 6 assets and excluding `libc++_shared.so` and FFmpegKit wrapper libraries.
+  - **Windows** (`FrameFlux.FFmpeg.NativeAssets.Windows`): Added `win-x86` (MinGW-w64 i686 GCC) and `win-arm64` (`llvm-mingw` UCRT Clang) DLLs with D3D11VA/DXVA2 hardware decoding, Schannel TLS, and statically linked runtimes with zero external runtime DLL dependencies.
+  - **Linux** (`FrameFlux.FFmpeg.NativeAssets.Linux`): Added `linux-x86` (Ubuntu 22.04 multilib with VAAPI/libdrm/GnuTLS) and `linux-arm` (`armhf` software-decoding build with runtime VFP/NEON/Thumb detection), both on a glibc 2.35 baseline.
+- Added Linux V4L2 and ALSA local USB video/audio capture support in `FrameFlux.Capture`, including DMA-BUF zero-copy export, optional `libturbojpeg.so.0` MJPEG SIMD decoding, and sysfs USB audio/video pairing.
+- Added OpenGL ES 3.0 CPU BGRA32 texture upload support to Linux `NativeSurface` rendering (`LinuxNativeSurfaceMediaOutput` / `LinuxX11EglPresenter`).
+
+### Changed
+
+- Added explicit `Abi` metadata (`arm64-v8a`, `x86_64`, `armeabi-v7a`, `x86`) to `FrameFlux.FFmpeg.NativeAssets.Android.targets` so .NET Android builds strictly filter native libraries to the targeted `RuntimeIdentifier`/`RuntimeIdentifiers`.
+- Updated `eng/verify-packages.py`, `THIRD-PARTY-NOTICES.md`, `native/licenses/FFMPEG-SOURCE.txt`, and platform build recipes/records (`native/build/*`) to cover and validate all 11 native RIDs and `LLVM-MINGW-LICENSE.txt`.
+
 ## [0.2.0] - 2026-11-25
 
 ### Added

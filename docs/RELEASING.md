@@ -1,6 +1,6 @@
 # Releasing FrameFlux
 
-Version 0.2.0 publishes 12 managed packages and three optional native FFmpeg
+Version 0.2.1 publishes 12 managed packages and three optional native FFmpeg
 packages. Managed packages are MIT licensed; native package licenses are
 recorded in THIRD-PARTY-NOTICES.md and their package license files.
 
@@ -27,12 +27,16 @@ glibc requirements. Examples must never appear as NuGet packages.
 
 ## Native runtime support
 
-- Windows: x64, FFmpeg 9.0.1, D3D11VA/DXVA2 and Schannel.
-- Linux: x64 and ARM64, glibc 2.35 or newer. x64 additionally requires libva,
-  libva-drm, libdrm and GnuTLS; VAAPI needs a driver and accessible render node.
-- Android: arm64-v8a and x86_64, API 24+, 16 KB aligned. Android native libraries
-  are already built; publishing does not rebuild them. The 32-bit assets,
-  libc++ and FFmpegKit wrappers are excluded from the native package.
+- Windows: x64, x86, and ARM64, FFmpeg 9.0.1, D3D11VA/DXVA2 and Schannel,
+  with MinGW/llvm-mingw runtimes linked statically.
+- Linux: x64, ARM64, x86, and ARM32 (`armhf`), glibc 2.35 or newer. x64 and x86
+  additionally require libva, libva-drm, libdrm and GnuTLS; VAAPI needs a
+  driver and accessible render node. ARM64 and ARM32 are software-decoding
+  builds.
+- Android: arm64-v8a and x86_64 (API 24+, 16 KB aligned), plus armeabi-v7a NEON
+  and x86 (API 24+, 4 KB aligned). Android native libraries are already built;
+  publishing does not rebuild them. Non-NEON armv7a, libc++_shared.so, avdevice,
+  and FFmpegKit wrappers are excluded from the native package.
 
 ## Publication
 
