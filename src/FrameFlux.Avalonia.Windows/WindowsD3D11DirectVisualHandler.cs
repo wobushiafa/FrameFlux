@@ -38,6 +38,8 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
     private bool _hasFrame;
     private bool _broken;
     private bool _animationScheduled;
+    private bool _fullInvalidationPending;
+    private bool _consumerKeyPending;
 
     internal WindowsD3D11DirectVisualHandler(CompositorMediaFrameQueue frames,
         Action presented, Action<Exception> failed, Action<TimeSpan> frameRendered)
@@ -53,6 +55,7 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         if (message is TaskCompletionSource completed)
         {
             _animationScheduled = false;
+            _fullInvalidationPending = false;
             try
             {
                 ReleaseResources();
@@ -67,17 +70,25 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         if (ReferenceEquals(message, ClearMessage))
         {
             _animationScheduled = false;
+            _fullInvalidationPending = false;
             _hasFrame = false;
             _notified = false;
-        }
-        else if (ReferenceEquals(message, RenderMessage))
-        {
-            // Frame-driven invalidation avoids permanent 120/144Hz animation polling per view.
             Invalidate();
             return;
         }
-        else if (message is Stretch stretch)
+        if (ReferenceEquals(message, RenderMessage))
+        {
+            // Frame-driven full-visual invalidation avoids permanent 120/144Hz animation polling
+            // and marks that OnRender may advance to a newly queued frame atomically.
+            _fullInvalidationPending = true;
+            Invalidate();
+            return;
+        }
+        if (message is Stretch stretch)
+        {
             _stretch = stretch;
+            _fullInvalidationPending = true;
+        }
         Invalidate();
     }
 
@@ -87,8 +98,11 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         _animationScheduled = false;
         if (_broken)
             return;
-        if (_frames.HasPendingFrame || _frames.CompletePresentation())
+        if (_consumerKeyPending || _frames.HasPendingFrame || _frames.CompletePresentation())
+        {
+            _fullInvalidationPending = true;
             Invalidate();
+        }
     }
 
     public override void OnRender(ImmediateDrawingContext drawingContext)
@@ -96,17 +110,28 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         Interlocked.Increment(ref _drawCalls);
         if (_broken)
             return;
-        using var frame = _frames.TakeForPresentation(out var queuedFor);
+
+        var fullInvalidation = _fullInvalidationPending;
+        _fullInvalidationPending = false;
+
+        // Only dequeue and present a new frame when this visual requested a full-bounds
+        // redraw. Unsolicited partial dirty-rect repaints caused by overlapping UI controls
+        // must redraw the already-presented frame so the clipped rectangle cannot display
+        // frame N while the rest of the video surface retains frame N-1.
+        var shouldAdvanceFrame = fullInvalidation && !_consumerKeyPending;
+        var queuedFor = TimeSpan.Zero;
+        using var frame = shouldAdvanceFrame
+            ? _frames.TakeForPresentation(out queuedFor)
+            : null;
         try
         {
-            if (frame is null && !_hasFrame)
+            if (frame is null && !_hasFrame && !_consumerKeyPending)
                 return;
             var feature = drawingContext.TryGetFeature<ISkiaSharpApiLeaseFeature>() ??
                 throw new PlatformNotSupportedException("Skia drawing leases are unavailable.");
             using var lease = feature.Lease();
             var gr = lease.GrContext ??
                 throw new PlatformNotSupportedException("A GPU Skia context is required.");
-            var acquireKey = 0u;
             var presentedNewFrame = false;
             WindowsD3D11CompositionFrame output = default;
             if (frame is not null)
@@ -125,11 +150,12 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
                         ReleaseImportedImage();
                     }
                     _texture.Reset();
+                    _consumerKeyPending = false;
                 }
                 if (!_texture.TryPresent(frame.Width, frame.Height, frame.Width, frame.Height,
                         source, out output))
                     return;
-                acquireKey = 1;
+                _consumerKeyPending = true;
                 presentedNewFrame = true;
                 _hasFrame = true;
             }
@@ -161,44 +187,48 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
             if (_imported is null)
                 return;
 
+            var acquireKey = _consumerKeyPending ? 1u : 0u;
             var mutexAcquired = _imported.TryAcquireKeyedMutex(acquireKey, 8);
             if (!mutexAcquired)
             {
-                // Transient GPU contention: defer to the next frame instead of permanently failing.
-                Invalidate();
+                // Transient GPU contention: preserve _consumerKeyPending and retry on the next tick.
                 return;
             }
             try
             {
-                if (_image is null)
+                if (_hasFrame)
                 {
-                    _backend = new GRBackendTexture(_imported.Width, _imported.Height,
-                        false, new GRGlTextureInfo((uint)_imported.TextureType,
-                            (uint)_imported.TextureId, (uint)_imported.InternalFormat));
-                    // ANGLE exposes BGRA D3D storage as RGBA GL texels, as in Avalonia's importer.
-                    _image = SKImage.FromTexture(gr, _backend, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888) ??
-                        throw new InvalidOperationException("Skia could not wrap the imported texture.");
+                    if (_image is null)
+                    {
+                        _backend = new GRBackendTexture(_imported.Width, _imported.Height,
+                            false, new GRGlTextureInfo((uint)_imported.TextureType,
+                                (uint)_imported.TextureId, (uint)_imported.InternalFormat));
+                        // ANGLE exposes BGRA D3D storage as RGBA GL texels, as in Avalonia's importer.
+                        _image = SKImage.FromTexture(gr, _backend, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888) ??
+                            throw new InvalidOperationException("Skia could not wrap the imported texture.");
+                    }
+                    _paint ??= new SKPaint { IsAntialias = true };
+                    _paint.Color = SKColors.White.WithAlpha((byte)Math.Clamp(255 * lease.CurrentOpacity, 0, 255));
+                    var size = new Size(_image.Width, _image.Height);
+                    var scale = _stretch.CalculateScaling(new Size(EffectiveSize.X, EffectiveSize.Y), size);
+                    var width = (float)(size.Width * scale.X);
+                    var height = (float)(size.Height * scale.Y);
+                    var x = ((float)EffectiveSize.X - width) / 2;
+                    var y = ((float)EffectiveSize.Y - height) / 2;
+                    lease.SkCanvas.DrawImage(_image, new SKRect(x, y, x + width, y + height),
+                        new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None), _paint);
+                    // Submit the read before returning the shared texture to D3D11.
+                    gr.Flush(submit: true, synchronous: false);
                 }
-                _paint ??= new SKPaint { IsAntialias = true };
-                _paint.Color = SKColors.White.WithAlpha((byte)Math.Clamp(255 * lease.CurrentOpacity, 0, 255));
-                var size = new Size(_image.Width, _image.Height);
-                var scale = _stretch.CalculateScaling(new Size(EffectiveSize.X, EffectiveSize.Y), size);
-                var width = (float)(size.Width * scale.X);
-                var height = (float)(size.Height * scale.Y);
-                var x = ((float)EffectiveSize.X - width) / 2;
-                var y = ((float)EffectiveSize.Y - height) / 2;
-                lease.SkCanvas.DrawImage(_image, new SKRect(x, y, x + width, y + height),
-                    new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None), _paint);
-                // Submit the read before returning the shared texture to D3D11.
-                gr.Flush();
             }
             finally
             {
                 using var api = lease.TryLeasePlatformGraphicsApi();
                 _context!.GlInterface.Flush();
                 _imported!.ReleaseKeyedMutex(0);
+                _consumerKeyPending = false;
             }
-            if (!_notified)
+            if (_hasFrame && !_notified)
             {
                 _notified = true;
                 System.Diagnostics.Trace.WriteLine("FrameFlux direct GPU drawing active (no composition snapshot).");
@@ -217,10 +247,16 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         }
         finally
         {
-            if (!_broken && _frames.CompletePresentation() && !_animationScheduled)
+            if (!_broken && !_animationScheduled)
             {
-                _animationScheduled = true;
-                RegisterForNextAnimationFrameUpdate();
+                var hasMoreFrames = fullInvalidation
+                    ? _frames.CompletePresentation()
+                    : _frames.HasPendingFrame;
+                if (_consumerKeyPending || hasMoreFrames)
+                {
+                    _animationScheduled = true;
+                    RegisterForNextAnimationFrameUpdate();
+                }
             }
         }
     }
@@ -238,6 +274,8 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         _context = null;
         _hasFrame = false;
         _notified = false;
+        _fullInvalidationPending = false;
+        _consumerKeyPending = false;
         _paint?.Dispose();
         _paint = null;
     }

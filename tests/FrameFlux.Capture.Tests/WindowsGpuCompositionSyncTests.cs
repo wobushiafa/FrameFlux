@@ -264,6 +264,297 @@ public sealed class WindowsGpuCompositionSyncTests
         }
     }
 
+    [Fact]
+    public unsafe void KeyedMutexComposition_RapidAlternatingNv12Frames_HasZeroTornTilesAcrossD3D11Devices()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        ID3D11Device? consumerDevice = null;
+        ID3D11DeviceContext? consumerContext = null;
+        try
+        {
+            var result = D3D11.D3D11CreateDevice(
+                null,
+                DriverType.Hardware,
+                DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport,
+                [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0],
+                out consumerDevice,
+                out consumerContext);
+            if (result.Failure || consumerDevice is null || consumerContext is null)
+            {
+                return;
+            }
+        }
+        catch
+        {
+            consumerDevice?.Dispose();
+            consumerContext?.Dispose();
+            return;
+        }
+
+        var nv12Bytes = Width * Height * 3 / 2;
+        var brightNv12 = Marshal.AllocHGlobal(nv12Bytes);
+        var darkNv12 = Marshal.AllocHGlobal(nv12Bytes);
+        const int frameCount = 30;
+        var copies = new ID3D11Texture2D?[frameCount];
+        try
+        {
+            new Span<byte>((void*)brightNv12, Width * Height).Fill(235);
+            new Span<byte>((void*)(brightNv12 + (Width * Height)), Width * (Height / 2)).Fill(128);
+            new Span<byte>((void*)darkNv12, Width * Height).Fill(16);
+            new Span<byte>((void*)(darkNv12 + (Width * Height)), Width * (Height / 2)).Fill(128);
+
+            using (consumerDevice)
+            using (consumerContext)
+            using (var pool = new WindowsCaptureD3D11TexturePool())
+            using (var composition = new WindowsD3D11CompositionTexture(
+                       WindowsD3D11CompositionSynchronization.KeyedMutex))
+            using (var readbackStaging = consumerDevice.CreateTexture2D(new Texture2DDescription
+            {
+                Width = Width,
+                Height = Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Vortice.DXGI.Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                CPUAccessFlags = CpuAccessFlags.Read
+            }))
+            {
+                ID3D11Texture2D? openedShared = null;
+                IDXGIKeyedMutex? consumerMutex = null;
+                IntPtr openedHandle = IntPtr.Zero;
+                try
+                {
+                    // Queue all frames back-to-back without per-frame CPU readback stalls.
+                    for (var frameIndex = 0; frameIndex < frameCount; frameIndex++)
+                    {
+                        var expectBright = (frameIndex & 1) == 0;
+                        var src = expectBright ? brightNv12 : darkNv12;
+
+                        Assert.True(pool.TryUploadNv12Frame(
+                            src,
+                            Width,
+                            src + (Width * Height),
+                            Width,
+                            Width,
+                            Height,
+                            out var lease));
+                        using (lease)
+                        {
+                            Assert.NotNull(lease);
+                            Assert.True(lease!.TryGetD3D11Texture(out var d3d11Frame));
+                            Assert.True(composition.TryPresent(
+                                Width,
+                                Height,
+                                Width,
+                                Height,
+                                d3d11Frame,
+                                out var composed));
+
+                            if (openedShared is null || openedHandle != composed.SharedHandle)
+                            {
+                                consumerMutex?.Dispose();
+                                openedShared?.Dispose();
+                                openedShared = consumerDevice.OpenSharedResource<ID3D11Texture2D>(composed.SharedHandle);
+                                consumerMutex = openedShared.QueryInterface<IDXGIKeyedMutex>();
+                                openedHandle = composed.SharedHandle;
+                            }
+
+                            var copy = consumerDevice.CreateTexture2D(new Texture2DDescription
+                            {
+                                Width = Width,
+                                Height = Height,
+                                MipLevels = 1,
+                                ArraySize = 1,
+                                Format = Vortice.DXGI.Format.B8G8R8A8_UNorm,
+                                SampleDescription = new SampleDescription(1, 0),
+                                Usage = ResourceUsage.Default,
+                                BindFlags = BindFlags.ShaderResource
+                            });
+                            copies[frameIndex] = copy;
+
+                            consumerMutex!.AcquireSync(1, 100);
+                            try
+                            {
+                                consumerContext.CopyResource(copy, openedShared);
+                                consumerContext.Flush();
+                            }
+                            finally
+                            {
+                                consumerMutex.ReleaseSync(0);
+                            }
+                        }
+                    }
+
+                    for (var frameIndex = 0; frameIndex < frameCount; frameIndex++)
+                    {
+                        var expectBright = (frameIndex & 1) == 0;
+                        consumerContext.CopyResource(readbackStaging, copies[frameIndex]!);
+                        var mapped = consumerContext.Map(readbackStaging, 0, MapMode.Read);
+                        var badPixels = 0;
+                        try
+                        {
+                            var basePtr = (byte*)mapped.DataPointer;
+                            for (var y = 0; y < Height; y++)
+                            {
+                                var row = (uint*)(basePtr + (y * mapped.RowPitch));
+                                for (var x = 0; x < Width; x++)
+                                {
+                                    var red = (byte)((row[x] >> 16) & 0xFF);
+                                    if (expectBright ? red < 200 : red > 40)
+                                    {
+                                        badPixels++;
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            consumerContext.Unmap(readbackStaging, 0);
+                        }
+
+                        Assert.Equal(0, badPixels);
+                    }
+                }
+                finally
+                {
+                    consumerMutex?.Dispose();
+                    openedShared?.Dispose();
+                    for (var i = 0; i < copies.Length; i++)
+                    {
+                        copies[i]?.Dispose();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(brightNv12);
+            Marshal.FreeHGlobal(darkNv12);
+        }
+    }
+
+    [Fact]
+    public unsafe void Pool_TryCopyGpuTexture_SynchronizesBeforeSourceOverwriteAndRejectsKeyedMutex()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var pool = new WindowsCaptureD3D11TexturePool();
+        if (!pool.TryGetDeviceNativePointer(out var devicePtr))
+        {
+            return;
+        }
+
+        using var device = new ID3D11Device(devicePtr);
+        using var context = device.ImmediateContext;
+        using var sourceTex = device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = Width,
+            Height = Height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Vortice.DXGI.Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget
+        });
+        using var keyedMutexSource = device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = Width,
+            Height = Height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Vortice.DXGI.Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
+            MiscFlags = ResourceOptionFlags.SharedKeyedMutex
+        });
+        using var readback = device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = Width,
+            Height = Height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Vortice.DXGI.Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Staging,
+            CPUAccessFlags = CpuAccessFlags.Read
+        });
+
+        Assert.False(pool.TryCopyGpuTexture(keyedMutexSource.NativePointer, 0, Width, Height, out var rejectedLease));
+        Assert.Null(rejectedLease);
+
+        const int frameBytes = Width * Height * 4;
+        var redBuffer = Marshal.AllocHGlobal(frameBytes);
+        var blueBuffer = Marshal.AllocHGlobal(frameBytes);
+        try
+        {
+            FillSolidBgra(redBuffer, Width * Height, 0xFFFF0000u);
+            FillSolidBgra(blueBuffer, Width * Height, 0xFF0000FFu);
+
+            for (var i = 0; i < 16; i++)
+            {
+                var isEven = (i & 1) == 0;
+                var expectedPixel = isEven ? 0xFFFF0000u : 0xFF0000FFu;
+                var initialBuffer = isEven ? redBuffer : blueBuffer;
+                var overwriteBuffer = isEven ? blueBuffer : redBuffer;
+
+                context.UpdateSubresource(sourceTex, 0, null, initialBuffer, Width * 4, 0);
+                context.Flush();
+
+                Assert.True(pool.TryCopyGpuTexture(sourceTex.NativePointer, 0, Width, Height, out var lease));
+                using (lease)
+                {
+                    // Immediately overwrite source texture (simulating Media Foundation / FrameServer reuse).
+                    context.UpdateSubresource(sourceTex, 0, null, overwriteBuffer, Width * 4, 0);
+                    context.Flush();
+
+                    Assert.NotNull(lease);
+                    Assert.True(lease!.TryGetD3D11Texture(out var copied));
+                    Marshal.AddRef(copied.Texture);
+                    using var copiedTex = new ID3D11Texture2D(copied.Texture);
+                    context.CopySubresourceRegion(readback, 0, 0, 0, 0, copiedTex, (uint)copied.ArraySlice);
+                    var mapped = context.Map(readback, 0, MapMode.Read);
+                    var badPixels = 0;
+                    try
+                    {
+                        var basePtr = (byte*)mapped.DataPointer;
+                        for (var y = 0; y < Height; y++)
+                        {
+                            var row = (uint*)(basePtr + (y * mapped.RowPitch));
+                            for (var x = 0; x < Width; x++)
+                            {
+                                if (row[x] != expectedPixel)
+                                {
+                                    badPixels++;
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        context.Unmap(readback, 0);
+                    }
+
+                    Assert.Equal(0, badPixels);
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(redBuffer);
+            Marshal.FreeHGlobal(blueBuffer);
+        }
+    }
+
     private static unsafe void FillSolidBgra(IntPtr buffer, int pixelCount, uint argbColor)
     {
         var pixels = (uint*)buffer;

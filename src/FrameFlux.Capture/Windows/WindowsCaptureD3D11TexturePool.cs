@@ -1,4 +1,5 @@
 #if NET8_0_OR_GREATER && !ANDROID
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -21,6 +22,7 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
     private ID3D11Device? _device;
     private ID3D11DeviceContext? _context;
     private ID3D11Multithread? _multithread;
+    private ID3D11Query? _copyCompletionQuery;
     private bool _supportsNv12Texture;
 
     private ID3D11Texture2D? _bgraTextureArray;
@@ -91,6 +93,19 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             return false;
         }
 
+        ID3D11DeviceContext? context;
+        ID3D11Multithread? multithread;
+        ID3D11Query? copyQuery;
+        ID3D11Texture2D? destTexture;
+        IntPtr destPtr;
+        int sliceIndex;
+        bool isNv12;
+        bool needsCrop;
+
+        Marshal.AddRef(sourceTexturePtr);
+        using var sourceTexture = new ID3D11Texture2D(sourceTexturePtr);
+        using var sourceDevice = sourceTexture.Device;
+
         lock (_sync)
         {
             if (_disposed || _device is null || _context is null)
@@ -98,16 +113,20 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
                 return false;
             }
 
-            Marshal.AddRef(sourceTexturePtr);
-            using var sourceTexture = new ID3D11Texture2D(sourceTexturePtr);
-            using var sourceDevice = sourceTexture.Device;
             if (sourceDevice.NativePointer != _device.NativePointer)
             {
                 return false;
             }
 
             var desc = sourceTexture.Description;
-            var isNv12 = desc.Format == Format.NV12;
+            if ((desc.MiscFlags & ResourceOptionFlags.SharedKeyedMutex) != 0)
+            {
+                // Avoid copying from a keyed-mutex Media Foundation surface without acquiring its mutex;
+                // fall back to IMF2DBuffer::Lock2D so Media Foundation handles synchronization safely.
+                return false;
+            }
+
+            isNv12 = desc.Format == Format.NV12;
             var isBgra = desc.Format == Format.B8G8R8A8_UNorm;
             if (!isNv12 && !isBgra)
             {
@@ -141,71 +160,87 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             }
 
             var sliceArray = isNv12 ? _nv12SliceInUse : _bgraSliceInUse;
-            var sliceIndex = FindAvailableSlice(sliceArray, ref (isNv12 ? ref _nextNv12Slice : ref _nextBgraSlice));
-            var destTexture = isNv12 ? _nv12TextureArray : _bgraTextureArray;
-            var destPtr = isNv12 ? _currentNv12TexturePtr : _currentBgraTexturePtr;
+            sliceIndex = FindAvailableSlice(sliceArray, ref (isNv12 ? ref _nextNv12Slice : ref _nextBgraSlice));
+            destTexture = isNv12 ? _nv12TextureArray : _bgraTextureArray;
+            destPtr = isNv12 ? _currentNv12TexturePtr : _currentBgraTexturePtr;
             if (sliceIndex < 0 || destTexture is null || destPtr == IntPtr.Zero)
             {
                 return false;
             }
 
             sliceArray[sliceIndex] = true;
+            context = _context;
+            multithread = _multithread;
+            copyQuery = _copyCompletionQuery;
+            needsCrop = desc.Width != (uint)width || desc.Height != (uint)height;
+            Marshal.AddRef(destPtr);
+        }
+
+        try
+        {
+            var destSubresource = checked((uint)sliceIndex);
+            var srcSubresource = checked((uint)sourceSubresourceIndex);
+
+            multithread?.Enter();
             try
             {
-                var destSubresource = checked((uint)sliceIndex);
-                var srcSubresource = checked((uint)sourceSubresourceIndex);
-                var needsCrop = desc.Width != (uint)width || desc.Height != (uint)height;
-
-                _multithread?.Enter();
-                try
+                if (needsCrop)
                 {
-                    if (needsCrop)
-                    {
-                        _context.CopySubresourceRegion(
-                            destTexture,
-                            destSubresource,
-                            0,
-                            0,
-                            0,
-                            sourceTexture,
-                            srcSubresource,
-                            new Box(0, 0, 0, width, height, 1));
-                    }
-                    else
-                    {
-                        _context.CopySubresourceRegion(
-                            destTexture,
-                            destSubresource,
-                            0,
-                            0,
-                            0,
-                            sourceTexture,
-                            srcSubresource);
-                    }
-
-                    _context.Flush();
+                    context.CopySubresourceRegion(
+                        destTexture,
+                        destSubresource,
+                        0,
+                        0,
+                        0,
+                        sourceTexture,
+                        srcSubresource,
+                        new Box(0, 0, 0, width, height, 1));
                 }
-                finally
+                else
                 {
-                    _multithread?.Leave();
+                    context.CopySubresourceRegion(
+                        destTexture,
+                        destSubresource,
+                        0,
+                        0,
+                        0,
+                        sourceTexture,
+                        srcSubresource);
                 }
 
-                Marshal.AddRef(destPtr);
-                lease = CaptureMediaFrameLease.CreateD3D11(
-                    width,
-                    height,
-                    destPtr,
-                    sliceIndex,
-                    this,
-                    isNv12,
-                    isNv12 ? MediaPixelFormat.Nv12 : MediaPixelFormat.Bgra32);
-                return true;
+                if (copyQuery is not null)
+                {
+                    context.End(copyQuery);
+                }
+
+                context.Flush();
             }
-            catch
+            finally
             {
-                sliceArray[sliceIndex] = false;
-                return false;
+                multithread?.Leave();
             }
+
+            // Wait for the VRAM-to-VRAM copy to finish before caller releases the MF sample back to
+            // Windows Camera FrameServer / driver ring buffers, preventing Write-After-Read tile tearing.
+            if (copyQuery is not null)
+            {
+                WaitForCopyCompletion(context, multithread, copyQuery);
+            }
+
+            lease = CaptureMediaFrameLease.CreateD3D11(
+                width,
+                height,
+                destPtr,
+                sliceIndex,
+                this,
+                isNv12,
+                isNv12 ? MediaPixelFormat.Nv12 : MediaPixelFormat.Bgra32);
+            return true;
+        }
+        catch
+        {
+            ReleaseSlice(isNv12, sliceIndex, destPtr);
+            return false;
         }
     }
 
@@ -505,9 +540,48 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
         _multithread = _device!.QueryInterfaceOrNull<ID3D11Multithread>() ??
                        _context?.QueryInterfaceOrNull<ID3D11Multithread>();
         _multithread?.SetMultithreadProtected(true);
+        _copyCompletionQuery = _device.CreateQuery(QueryType.Event, QueryFlags.None);
 
         var nv12Support = _device.CheckFormatSupport(Format.NV12);
         _supportsNv12Texture = (nv12Support & (FormatSupport.Texture2D | FormatSupport.DecoderOutput)) != 0;
+    }
+
+    private void WaitForCopyCompletion(
+        ID3D11DeviceContext context,
+        ID3D11Multithread? multithread,
+        ID3D11Query query)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var timeoutTicks = Stopwatch.Frequency / 10; // 100 ms guard
+        var iteration = 0;
+        while (!Volatile.Read(ref _disposed))
+        {
+            bool completed;
+            multithread?.Enter();
+            try
+            {
+                completed = context.GetData(query, AsyncGetDataFlags.DoNotFlush, out int value) &&
+                            value != 0;
+            }
+            finally
+            {
+                multithread?.Leave();
+            }
+
+            if (completed || Stopwatch.GetTimestamp() - start >= timeoutTicks)
+            {
+                return;
+            }
+
+            if (iteration++ < 64)
+            {
+                Thread.SpinWait(32);
+            }
+            else
+            {
+                Thread.Yield();
+            }
+        }
     }
 
     private void EnsureBgraTextures(int width, int height)
@@ -658,6 +732,8 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             _disposed = true;
             DisposeBgraTextures();
             DisposeNv12Textures();
+            _copyCompletionQuery?.Dispose();
+            _copyCompletionQuery = null;
             _multithread?.Dispose();
             _multithread = null;
             _context?.Dispose();

@@ -135,7 +135,7 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
             }
         }
 
-        var rendered = false;
+        var keyReleased = false;
         try
         {
             using (_deviceSynchronizer!.EnterScope())
@@ -201,7 +201,13 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
                     }
                 }
 
-                if (_keyedMutex is null)
+                if (_keyedMutex is not null)
+                {
+                    _deviceContext!.Flush();
+                    _keyedMutex.ReleaseSync(1UL);
+                    keyReleased = true;
+                }
+                else
                 {
                     if (_completionQuery is not null)
                     {
@@ -215,14 +221,15 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
             {
                 WaitForGpuCompletion();
             }
-
-            rendered = true;
         }
         finally
         {
-            if (_keyedMutex is not null)
+            if (_keyedMutex is not null && !keyReleased)
             {
-                _keyedMutex.ReleaseSync(rendered ? 1UL : 0UL);
+                using (_deviceSynchronizer!.EnterScope())
+                {
+                    _keyedMutex.ReleaseSync(0UL);
+                }
             }
         }
 
@@ -461,29 +468,25 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
             true,
             outputBounds);
 
-        ID3D11Texture2D targetTexture;
-        if (_synchronization == WindowsD3D11CompositionSynchronization.Shared)
+        // Stage VideoProcessorBlt through a private non-shared render target before
+        // CopySubresourceRegion into the shared texture so multi-engine GPU drivers
+        // (e.g. Intel Video Engine -> 3D Engine) complete the intra-device barrier
+        // before KeyedMutex or shared-handle handoff to another D3D11/ANGLE/D3D9 device.
+        var privateDescription = new Texture2DDescription
         {
-            var privateDescription = new Texture2DDescription
-            {
-                Width = (uint)outputWidth,
-                Height = (uint)outputHeight,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = Format.B8G8R8A8_UNorm,
-                SampleDescription = new SampleDescription(1, 0),
-                Usage = ResourceUsage.Default,
-                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
-                CPUAccessFlags = CpuAccessFlags.None,
-                MiscFlags = ResourceOptionFlags.None
-            };
-            _videoOutputTexture = _device!.CreateTexture2D(privateDescription);
-            targetTexture = _videoOutputTexture;
-        }
-        else
-        {
-            targetTexture = _outputTexture!;
-        }
+            Width = (uint)outputWidth,
+            Height = (uint)outputHeight,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+            CPUAccessFlags = CpuAccessFlags.None,
+            MiscFlags = ResourceOptionFlags.None
+        };
+        _videoOutputTexture = _device!.CreateTexture2D(privateDescription);
+        var targetTexture = _videoOutputTexture;
 
         var outputDescription = new VideoProcessorOutputViewDescription
         {
