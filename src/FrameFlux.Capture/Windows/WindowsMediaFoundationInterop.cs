@@ -25,6 +25,7 @@ internal static unsafe class WindowsMediaFoundationInterop
     internal static readonly Guid IID_IMFMediaSource = new("279a808d-aec7-40c8-9c6b-a6b492c78a66");
     internal static readonly Guid IID_IMFMediaType = new("44ae0fa8-ea31-4109-8d2e-4cae4997c555");
     internal static readonly Guid IID_IMFSourceReader = new("70ae66f2-c809-4e4f-8915-bdcb406b7993");
+    internal static readonly Guid IID_IMFSourceReaderEx = new("7b981cf0-560e-4116-9875-b099895f23d7");
     internal static readonly Guid IID_IMFSample = new("c40a00f2-b93a-4d80-ae8c-5a1c634f58e4");
     internal static readonly Guid IID_IMFMediaBuffer = new("045fa593-8799-42b8-bc8d-8968c6453507");
     internal static readonly Guid IID_IMF2DBuffer = new("7dc9d5f9-9ed9-44ec-9bbf-0600bb589fbb");
@@ -41,6 +42,8 @@ internal static unsafe class WindowsMediaFoundationInterop
     internal static readonly Guid MF_MT_SUBTYPE = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
     internal static readonly Guid MF_MT_FRAME_SIZE = new("1652c33d-d6b2-4012-b834-72030849a37d");
     internal static readonly Guid MF_MT_FRAME_RATE = new("c459a2e8-3d2c-4e44-b132-fee5156c7bb0");
+    internal static readonly Guid MF_MT_PIXEL_ASPECT_RATIO = new("c6376a1e-8d0a-4027-be45-6d9a0ad39bb6");
+    internal static readonly Guid MF_MT_INTERLACE_MODE = new("e2724bb8-e676-4806-b4b2-a8d6efb44ccd");
     internal static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
     internal static readonly Guid MF_MT_YUV_MATRIX = new("3e23d450-2c75-4d25-a00e-b91670b50327");
     internal static readonly Guid MF_MT_VIDEO_NOMINAL_RANGE = new("c21b8ee5-b956-4071-8daf-325edf5cab11");
@@ -49,6 +52,9 @@ internal static unsafe class WindowsMediaFoundationInterop
     internal static readonly Guid MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING = new("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d");
     internal static readonly Guid MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING = new("0f81da2c-b537-4672-a8b2-a681b17307a3");
     internal static readonly Guid MF_SOURCE_READER_D3D_MANAGER = new("ec822da2-e1e9-4b29-a0d8-563c719f5269");
+
+    // MFVideoInterlaceMode values
+    internal const uint MFVideoInterlace_Progressive = 2;
 
     // MFVideoTransferMatrix values
     internal const uint MFVideoTransferMatrix_BT709 = 1;
@@ -248,6 +254,15 @@ internal static unsafe class WindowsMediaFoundationInterop
         }
     }
 
+    internal static int AttributesSetUInt64(IntPtr attrs, in Guid key, ulong value)
+    {
+        fixed (Guid* pKey = &key)
+        {
+            var fn = (delegate* unmanaged[Stdcall]<IntPtr, Guid*, ulong, int>)GetVtable(attrs)[22];
+            return fn(attrs, pKey, value);
+        }
+    }
+
     internal static int AttributesSetGuid(IntPtr attrs, in Guid key, in Guid value)
     {
         fixed (Guid* pKey = &key)
@@ -346,6 +361,20 @@ internal static unsafe class WindowsMediaFoundationInterop
     {
         var fn = (delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, IntPtr, int>)GetVtable(reader)[7];
         return fn(reader, streamIndex, IntPtr.Zero, mediaType);
+    }
+
+    // IMFSourceReaderEx (13 = SetNativeMediaType)
+    internal static int SourceReaderExSetNativeMediaType(
+        IntPtr readerEx,
+        uint streamIndex,
+        IntPtr mediaType,
+        out uint streamFlags)
+    {
+        fixed (uint* pFlags = &streamFlags)
+        {
+            var fn = (delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint*, int>)GetVtable(readerEx)[13];
+            return fn(readerEx, streamIndex, mediaType, pFlags);
+        }
     }
 
     internal static int SourceReaderReadSample(
@@ -455,6 +484,9 @@ internal static unsafe class WindowsMediaFoundationInterop
         var fn = (delegate* unmanaged[Stdcall]<IntPtr, int>)GetVtable(buffer2d)[4];
         return fn(buffer2d);
     }
+
+    internal static ulong PackSize(int width, int height) =>
+        ((ulong)(uint)width << 32) | (uint)height;
 
     internal static void UnpackSize(ulong packed, out int width, out int height)
     {

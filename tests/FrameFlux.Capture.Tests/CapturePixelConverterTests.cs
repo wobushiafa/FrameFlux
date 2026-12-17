@@ -344,4 +344,95 @@ public sealed unsafe class CapturePixelConverterTests
             Marshal.FreeHGlobal(dstBgr);
         }
     }
+
+    [Fact]
+    public void ResizeBgra32_DownscalesViaBoxAverageToCustomSmallDimensions()
+    {
+        const int srcWidth = 640;
+        const int srcHeight = 480;
+        const int dstWidth = 64;
+        const int dstHeight = 48;
+        var src = Marshal.AllocHGlobal(srcWidth * srcHeight * 4);
+        var dst = Marshal.AllocHGlobal(dstWidth * dstHeight * 4);
+        try
+        {
+            // Fill 4 quadrants with distinct solid BGRA colors:
+            // TL: Blue (200, 0, 0, 255), TR: Green (0, 200, 0, 255),
+            // BL: Red (0, 0, 200, 255),  BR: White (240, 240, 240, 255)
+            for (var y = 0; y < srcHeight; y++)
+            {
+                var row = (byte*)src + ((long)y * srcWidth * 4);
+                var bottom = y >= srcHeight / 2;
+                for (var x = 0; x < srcWidth; x++)
+                {
+                    var right = x >= srcWidth / 2;
+                    var off = x * 4;
+                    if (!bottom && !right) { row[off] = 200; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255; }
+                    else if (!bottom && right) { row[off] = 0; row[off + 1] = 200; row[off + 2] = 0; row[off + 3] = 255; }
+                    else if (bottom && !right) { row[off] = 0; row[off + 1] = 0; row[off + 2] = 200; row[off + 3] = 255; }
+                    else { row[off] = 240; row[off + 1] = 240; row[off + 2] = 240; row[off + 3] = 255; }
+                }
+            }
+
+            CapturePixelConverter.ResizeBgra32(
+                src, srcWidth, srcHeight, srcWidth * 4,
+                dst, dstWidth, dstHeight, dstWidth * 4);
+
+            static (byte B, byte G, byte R, byte A) ReadPixel(IntPtr ptr, int stride, int x, int y)
+            {
+                var p = (byte*)ptr + ((long)y * stride) + (x * 4);
+                return (p[0], p[1], p[2], p[3]);
+            }
+
+            Assert.Equal((200, 0, 0, 255), ReadPixel(dst, dstWidth * 4, 0, 0));
+            Assert.Equal((0, 200, 0, 255), ReadPixel(dst, dstWidth * 4, dstWidth - 1, 0));
+            Assert.Equal((0, 0, 200, 255), ReadPixel(dst, dstWidth * 4, 0, dstHeight - 1));
+            Assert.Equal((240, 240, 240, 255), ReadPixel(dst, dstWidth * 4, dstWidth - 1, dstHeight - 1));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(src);
+            Marshal.FreeHGlobal(dst);
+        }
+    }
+
+    [Fact]
+    public void ResizeBgra32_UpscalesAndHandlesOddAndTinyDimensions()
+    {
+        const int srcWidth = 2;
+        const int srcHeight = 2;
+        const int dstWidth = 65;
+        const int dstHeight = 49;
+        var src = Marshal.AllocHGlobal(srcWidth * srcHeight * 4);
+        var dst = Marshal.AllocHGlobal(dstWidth * dstHeight * 4);
+        try
+        {
+            var srcSpan = new Span<byte>((void*)src, srcWidth * srcHeight * 4);
+            for (var i = 0; i < srcSpan.Length; i += 4)
+            {
+                srcSpan[i] = 40;
+                srcSpan[i + 1] = 120;
+                srcSpan[i + 2] = 200;
+                srcSpan[i + 3] = 255;
+            }
+
+            CapturePixelConverter.ResizeBgra32(
+                src, srcWidth, srcHeight, srcWidth * 4,
+                dst, dstWidth, dstHeight, dstWidth * 4);
+
+            var dstSpan = new ReadOnlySpan<byte>((void*)dst, dstWidth * dstHeight * 4);
+            for (var i = 0; i < dstSpan.Length; i += 4)
+            {
+                Assert.Equal(40, dstSpan[i]);
+                Assert.Equal(120, dstSpan[i + 1]);
+                Assert.Equal(200, dstSpan[i + 2]);
+                Assert.Equal(255, dstSpan[i + 3]);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(src);
+            Marshal.FreeHGlobal(dst);
+        }
+    }
 }

@@ -88,6 +88,33 @@ public static class CaptureSource
             enablePairedAudio);
     }
 
+    public static MediaSource FromUsbPort(
+        int usbPortNumber,
+        string? usbHubInstanceId = null,
+        int? width = null,
+        int? height = null,
+        double? frameRate = null,
+        MediaCapturePixelFormat? pixelFormat = null,
+        string? audioDeviceId = null,
+        bool enablePairedAudio = true)
+    {
+        RuntimeCompat.AtLeast(usbPortNumber, 1, nameof(usbPortNumber));
+        RuntimeCompat.AtMost(usbPortNumber, 255, nameof(usbPortNumber));
+        ValidateOptionalParameters(width, height, frameRate, pixelFormat);
+
+        var query = BuildQuery(
+            deviceId: null,
+            width,
+            height,
+            frameRate,
+            pixelFormat,
+            audioDeviceId,
+            enablePairedAudio,
+            usbHubInstanceId,
+            usbPortNumber);
+        return MediaSource.FromUri(new Uri($"{Scheme}://{VideoHost}/device?{query}", UriKind.Absolute));
+    }
+
     public static MediaSource FromDeviceWithAudioMode(
         MediaCaptureDeviceInfo device,
         CaptureAudioMode audioMode,
@@ -139,6 +166,17 @@ public static class CaptureSource
         var parameters = ParseQuery(uri.Query);
         string? deviceId = null;
         int? deviceIndex = null;
+        parameters.TryGetValue("usbHub", out var usbHubInstanceId);
+        if (string.IsNullOrWhiteSpace(usbHubInstanceId))
+        {
+            usbHubInstanceId = null;
+        }
+        else
+        {
+            usbHubInstanceId = usbHubInstanceId.Trim();
+        }
+
+        var usbPortNumber = TryParseByteRangeInt(parameters, "usbPort", uri);
 
         var path = uri.AbsolutePath.Trim('/');
         if (string.IsNullOrEmpty(path))
@@ -147,10 +185,16 @@ public static class CaptureSource
         }
         else if (path.Equals("device", StringComparison.OrdinalIgnoreCase))
         {
-            if (!parameters.TryGetValue("deviceId", out deviceId) || string.IsNullOrWhiteSpace(deviceId))
+            parameters.TryGetValue("deviceId", out deviceId);
+            if (string.IsNullOrWhiteSpace(deviceId))
+            {
+                deviceId = null;
+            }
+
+            if (deviceId is null && !usbPortNumber.HasValue)
             {
                 throw new ArgumentException(
-                    "Capture device URI with '/device' path requires a non-empty 'deviceId' query parameter.",
+                    "Capture device URI with '/device' path requires either a non-empty 'deviceId' or 'usbPort' query parameter.",
                     nameof(uri));
             }
         }
@@ -177,6 +221,14 @@ public static class CaptureSource
         }
 
         var audioMode = ResolveAudioMode(parameters, audioDeviceId, uri);
+        var backendPreference = TryParseBackendPreference(parameters, "backend", uri);
+        var alternateSetting = TryParseByteRangeInt(parameters, "alt", uri);
+        var maxPacketSize = TryParsePositiveInt(parameters, "maxPacketSize", uri);
+        var maxBandwidthMbps = TryParsePositiveDouble(parameters, "maxBandwidthMbps", uri) ??
+                               TryParsePositiveDouble(parameters, "bandwidth", uri);
+        var allowAltFallback = TryParseOptionalBool(parameters, "allowAltFallback", uri);
+        var autoManageWinUsb = TryParseOptionalBool(parameters, "autoBindWinUsb", uri) ??
+                               TryParseOptionalBool(parameters, "autoManageWinUsb", uri);
 
         return new ParsedCaptureUri(
             deviceIndex,
@@ -186,7 +238,60 @@ public static class CaptureSource
             fps,
             pixelFormat,
             audioMode,
-            audioDeviceId);
+            audioDeviceId,
+            backendPreference,
+            alternateSetting,
+            maxPacketSize,
+            maxBandwidthMbps,
+            allowAltFallback,
+            usbHubInstanceId,
+            usbPortNumber,
+            autoManageWinUsb);
+    }
+
+    private static CaptureBackendPreference? TryParseBackendPreference(
+        Dictionary<string, string> parameters,
+        string key,
+        Uri uri)
+    {
+        if (!parameters.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "auto" or "automatic" => CaptureBackendPreference.Automatic,
+            "native" or "mf" or "mediafoundation" or "v4l2" => CaptureBackendPreference.Native,
+            "uvc" or "winusb" or "winusbuvc" or "directuvc" => CaptureBackendPreference.WinUsbUvc,
+            _ => throw new ArgumentException($"Unsupported capture backend '{value}'.", nameof(uri))
+        };
+    }
+
+    private static int? TryParseByteRangeInt(Dictionary<string, string> parameters, string key, Uri uri)
+    {
+        var parsed = TryParsePositiveInt(parameters, key, uri);
+        if (parsed is > byte.MaxValue)
+        {
+            throw new ArgumentException($"Capture URI parameter '{key}' must be between 1 and 255.", nameof(uri));
+        }
+
+        return parsed;
+    }
+
+    private static bool? TryParseOptionalBool(Dictionary<string, string> parameters, string key, Uri uri)
+    {
+        if (!parameters.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "true" or "1" or "yes" or "on" => true,
+            "false" or "0" or "no" or "off" => false,
+            _ => throw new ArgumentException($"Capture URI parameter '{key}' must be a boolean value.", nameof(uri))
+        };
     }
 
     private static CaptureAudioMode ResolveAudioMode(
@@ -337,14 +442,25 @@ public static class CaptureSource
         double? frameRate,
         MediaCapturePixelFormat? pixelFormat,
         string? audioDeviceId,
-        bool enablePairedAudio)
+        bool enablePairedAudio,
+        string? usbHubInstanceId = null,
+        int? usbPortNumber = null)
     {
         var mode = !string.IsNullOrWhiteSpace(audioDeviceId)
             ? CaptureAudioMode.SpecificDevice
             : enablePairedAudio
                 ? CaptureAudioMode.AutoPaired
                 : CaptureAudioMode.Disabled;
-        return BuildQueryWithMode(deviceId, width, height, frameRate, pixelFormat, mode, audioDeviceId);
+        return BuildQueryWithMode(
+            deviceId,
+            width,
+            height,
+            frameRate,
+            pixelFormat,
+            mode,
+            audioDeviceId,
+            usbHubInstanceId,
+            usbPortNumber);
     }
 
     private static string BuildQueryWithMode(
@@ -354,7 +470,9 @@ public static class CaptureSource
         double? frameRate,
         MediaCapturePixelFormat? pixelFormat,
         CaptureAudioMode audioMode,
-        string? audioDeviceId)
+        string? audioDeviceId,
+        string? usbHubInstanceId = null,
+        int? usbPortNumber = null)
     {
         var builder = new StringBuilder();
 
@@ -373,6 +491,16 @@ public static class CaptureSource
         if (!string.IsNullOrWhiteSpace(deviceId))
         {
             AppendParam("deviceId", deviceId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(usbHubInstanceId))
+        {
+            AppendParam("usbHub", usbHubInstanceId);
+        }
+
+        if (usbPortNumber is > 0)
+        {
+            AppendParam("usbPort", usbPortNumber.Value.ToString(CultureInfo.InvariantCulture));
         }
 
         if (width is > 0)
@@ -433,4 +561,12 @@ internal sealed record ParsedCaptureUri(
     double? FrameRate,
     MediaCapturePixelFormat? PixelFormat,
     CaptureAudioMode AudioMode,
-    string? AudioDeviceId);
+    string? AudioDeviceId,
+    CaptureBackendPreference? BackendPreference = null,
+    int? AlternateSetting = null,
+    int? MaximumIsochronousPacketSize = null,
+    double? MaximumBandwidthMbps = null,
+    bool? AllowAlternateSettingFallback = null,
+    string? UsbHubInstanceId = null,
+    int? UsbPortNumber = null,
+    bool? AutoManageWinUsbDriver = null);

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 #if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
@@ -828,6 +829,179 @@ public static unsafe class CapturePixelConverter
                 var r = srcRow[off + 2];
                 dstRow[x] = (uint)(b | (g << 8) | (r << 16) | (0xFF << 24));
             }
+        }
+    }
+
+    internal static void ResizeBgra32(
+        IntPtr srcBgra,
+        int srcWidth,
+        int srcHeight,
+        int srcStride,
+        IntPtr dstBgra,
+        int dstWidth,
+        int dstHeight,
+        int dstStride)
+    {
+        if (srcBgra == IntPtr.Zero || dstBgra == IntPtr.Zero ||
+            srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0)
+        {
+            return;
+        }
+
+        var srcPtr = (byte*)srcBgra;
+        var dstPtr = (byte*)dstBgra;
+
+        if (srcWidth == dstWidth && srcHeight == dstHeight)
+        {
+            var rowBytes = checked(dstWidth * 4);
+            for (var y = 0; y < dstHeight; y++)
+            {
+                Buffer.MemoryCopy(
+                    srcPtr + ((long)y * srcStride),
+                    dstPtr + ((long)y * dstStride),
+                    rowBytes,
+                    rowBytes);
+            }
+
+            return;
+        }
+
+        if (srcWidth >= dstWidth * 2 && srcHeight >= dstHeight * 2)
+        {
+            ResizeBgra32BoxAverage(srcPtr, srcWidth, srcHeight, srcStride, dstPtr, dstWidth, dstHeight, dstStride);
+            return;
+        }
+
+        ResizeBgra32Bilinear(srcPtr, srcWidth, srcHeight, srcStride, dstPtr, dstWidth, dstHeight, dstStride);
+    }
+
+    private static void ResizeBgra32BoxAverage(
+        byte* srcPtr,
+        int srcWidth,
+        int srcHeight,
+        int srcStride,
+        byte* dstPtr,
+        int dstWidth,
+        int dstHeight,
+        int dstStride)
+    {
+        for (var y = 0; y < dstHeight; y++)
+        {
+            var y0 = (int)((long)y * srcHeight / dstHeight);
+            var y1 = Math.Max(y0 + 1, (int)((long)(y + 1) * srcHeight / dstHeight));
+            var dstRow = dstPtr + ((long)y * dstStride);
+
+            for (var x = 0; x < dstWidth; x++)
+            {
+                var x0 = (int)((long)x * srcWidth / dstWidth);
+                var x1 = Math.Max(x0 + 1, (int)((long)(x + 1) * srcWidth / dstWidth));
+
+                ulong sumB = 0;
+                ulong sumG = 0;
+                ulong sumR = 0;
+                ulong sumA = 0;
+                ulong count = 0;
+
+                for (var sy = y0; sy < y1; sy++)
+                {
+                    var srcRow = srcPtr + ((long)sy * srcStride);
+                    for (var sx = x0; sx < x1; sx++)
+                    {
+                        var off = sx * 4;
+                        sumB += srcRow[off];
+                        sumG += srcRow[off + 1];
+                        sumR += srcRow[off + 2];
+                        sumA += srcRow[off + 3];
+                        count++;
+                    }
+                }
+
+                var half = count >> 1;
+                var dstOff = x * 4;
+                dstRow[dstOff] = (byte)((sumB + half) / count);
+                dstRow[dstOff + 1] = (byte)((sumG + half) / count);
+                dstRow[dstOff + 2] = (byte)((sumR + half) / count);
+                dstRow[dstOff + 3] = (byte)((sumA + half) / count);
+            }
+        }
+    }
+
+    private static void ResizeBgra32Bilinear(
+        byte* srcPtr,
+        int srcWidth,
+        int srcHeight,
+        int srcStride,
+        byte* dstPtr,
+        int dstWidth,
+        int dstHeight,
+        int dstStride)
+    {
+        var pool = ArrayPool<int>.Shared;
+        var xTable = pool.Rent(checked(dstWidth * 3));
+        try
+        {
+            var maxSrcX = srcWidth - 1;
+            var maxSrcY = srcHeight - 1;
+
+            for (var x = 0; x < dstWidth; x++)
+            {
+                var srcX = (((x + 0.5d) * srcWidth) / dstWidth) - 0.5d;
+                if (srcX < 0d) srcX = 0d;
+                else if (srcX > maxSrcX) srcX = maxSrcX;
+
+                var x0 = (int)srcX;
+                var x1 = x0 < maxSrcX ? x0 + 1 : maxSrcX;
+                var wx = (int)Math.Round((srcX - x0) * 256d);
+                if (wx < 0) wx = 0;
+                else if (wx > 256) wx = 256;
+
+                var idx = x * 3;
+                xTable[idx] = x0 * 4;
+                xTable[idx + 1] = x1 * 4;
+                xTable[idx + 2] = wx;
+            }
+
+            for (var y = 0; y < dstHeight; y++)
+            {
+                var srcY = (((y + 0.5d) * srcHeight) / dstHeight) - 0.5d;
+                if (srcY < 0d) srcY = 0d;
+                else if (srcY > maxSrcY) srcY = maxSrcY;
+
+                var y0 = (int)srcY;
+                var y1 = y0 < maxSrcY ? y0 + 1 : maxSrcY;
+                var wy = (int)Math.Round((srcY - y0) * 256d);
+                if (wy < 0) wy = 0;
+                else if (wy > 256) wy = 256;
+                var invWy = 256 - wy;
+
+                var srcRow0 = srcPtr + ((long)y0 * srcStride);
+                var srcRow1 = srcPtr + ((long)y1 * srcStride);
+                var dstRow = dstPtr + ((long)y * dstStride);
+
+                for (var x = 0; x < dstWidth; x++)
+                {
+                    var idx = x * 3;
+                    var x0Off = xTable[idx];
+                    var x1Off = xTable[idx + 1];
+                    var wx = xTable[idx + 2];
+                    var invWx = 256 - wx;
+
+                    var w00 = invWx * invWy;
+                    var w10 = wx * invWy;
+                    var w01 = invWx * wy;
+                    var w11 = wx * wy;
+
+                    var dstOff = x * 4;
+                    dstRow[dstOff] = (byte)((srcRow0[x0Off] * w00 + srcRow0[x1Off] * w10 + srcRow1[x0Off] * w01 + srcRow1[x1Off] * w11 + 32768) >> 16);
+                    dstRow[dstOff + 1] = (byte)((srcRow0[x0Off + 1] * w00 + srcRow0[x1Off + 1] * w10 + srcRow1[x0Off + 1] * w01 + srcRow1[x1Off + 1] * w11 + 32768) >> 16);
+                    dstRow[dstOff + 2] = (byte)((srcRow0[x0Off + 2] * w00 + srcRow0[x1Off + 2] * w10 + srcRow1[x0Off + 2] * w01 + srcRow1[x1Off + 2] * w11 + 32768) >> 16);
+                    dstRow[dstOff + 3] = (byte)((srcRow0[x0Off + 3] * w00 + srcRow0[x1Off + 3] * w10 + srcRow1[x0Off + 3] * w01 + srcRow1[x1Off + 3] * w11 + 32768) >> 16);
+                }
+            }
+        }
+        finally
+        {
+            pool.Return(xTable);
         }
     }
 }

@@ -12,7 +12,7 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
     private readonly CaptureSessionPool _sessionPool;
     private readonly Func<CaptureFrameBufferPool, ICaptureBackend> _backendFactory;
     private readonly Func<string?, MediaOpenOptions, double, bool, ICaptureAudioLoopback?> _audioFactory;
-    private readonly Func<int, string?>? _deviceIdResolver;
+    private readonly Func<int, CaptureBackendPreference, string?>? _deviceIdResolver;
     private readonly object _sync = new();
     private readonly SemaphoreSlim _commands = new(1, 1);
     private readonly Stopwatch _playbackStopwatch = new();
@@ -38,7 +38,7 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
             CaptureSessionPool.Shared,
             CreatePlatformBackend,
             CreatePlatformAudioLoopback,
-            ResolvePlatformDeviceIdByIndex)
+            (Func<int, CaptureBackendPreference, string?>)ResolvePlatformDeviceIdByIndex)
     {
     }
 
@@ -48,6 +48,21 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
         Func<CaptureFrameBufferPool, ICaptureBackend> backendFactory,
         Func<string?, MediaOpenOptions, double, bool, ICaptureAudioLoopback?> audioFactory,
         Func<int, string?>? deviceIdResolver = null)
+        : this(
+            options,
+            sessionPool,
+            backendFactory,
+            audioFactory,
+            deviceIdResolver is null ? null : (index, _) => deviceIdResolver(index))
+    {
+    }
+
+    private CaptureMediaPlayer(
+        CapturePlayerOptions? options,
+        CaptureSessionPool sessionPool,
+        Func<CaptureFrameBufferPool, ICaptureBackend> backendFactory,
+        Func<string?, MediaOpenOptions, double, bool, ICaptureAudioLoopback?> audioFactory,
+        Func<int, CaptureBackendPreference, string?>? deviceIdResolver)
     {
         _playerOptions = options ?? new CapturePlayerOptions();
         _playerOptions.Validate();
@@ -241,11 +256,22 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
             if (resolvedOptions.SessionSharing == MediaSessionSharingMode.Shared)
             {
                 string? resolvedDeviceId = parsed.DeviceId;
-                if (string.IsNullOrWhiteSpace(resolvedDeviceId) && _deviceIdResolver is not null)
+                if (string.IsNullOrWhiteSpace(resolvedDeviceId) &&
+                    !parsed.UsbPortNumber.HasValue &&
+                    _deviceIdResolver is not null)
                 {
                     try
                     {
-                        resolvedDeviceId = _deviceIdResolver(parsed.DeviceIndex ?? 0);
+                        var effectiveBackend = parsed.BackendPreference ?? _playerOptions.BackendPreference;
+                        var autoManageWinUsb = parsed.AutoManageWinUsbDriver ?? _playerOptions.AutoManageWinUsbDriver;
+                        if (autoManageWinUsb && effectiveBackend == CaptureBackendPreference.WinUsbUvc)
+                        {
+                            // When auto-binding is enabled, resolve against the merged device list (both usbvideo and WinUSB)
+                            // so indices remain invariant as cameras transition to WinUSB.
+                            effectiveBackend = CaptureBackendPreference.Automatic;
+                        }
+
+                        resolvedDeviceId = _deviceIdResolver(parsed.DeviceIndex ?? 0, effectiveBackend);
                     }
                     catch
                     {
@@ -253,7 +279,7 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
                     }
                 }
 
-                var key = CaptureSessionKey.Create(parsed, resolvedOptions, resolvedDeviceId);
+                var key = CaptureSessionKey.Create(parsed, resolvedOptions, _playerOptions, resolvedDeviceId);
                 lease = _sessionPool.Acquire(
                     key,
                     () => new CapturePhysicalSession(
@@ -603,7 +629,7 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
 #if !ANDROID
         if (OperatingSystem.IsWindows())
         {
-            return new WindowsMediaFoundationCaptureBackend(pool);
+            return new WindowsCaptureBackendRouter(pool);
         }
 
         if (OperatingSystem.IsLinux())
@@ -646,7 +672,7 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
         return null;
     }
 
-    private static string? ResolvePlatformDeviceIdByIndex(int index)
+    private static string? ResolvePlatformDeviceIdByIndex(int index, CaptureBackendPreference backendPreference)
     {
 #if !ANDROID
         if (index < 0)
@@ -656,7 +682,12 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
 
         if (OperatingSystem.IsWindows())
         {
-            var devices = WindowsMediaFoundationEnumerator.GetVideoDevices(includeFormats: false);
+            var devices = backendPreference switch
+            {
+                CaptureBackendPreference.Native => WindowsMediaFoundationEnumerator.GetVideoDevices(includeFormats: false),
+                CaptureBackendPreference.WinUsbUvc => WindowsWinUsbDeviceEnumerator.GetVideoDevices(includeFormats: false),
+                _ => CaptureDeviceDiscovery.GetVideoDevices(includeFormats: false)
+            };
             if (index < devices.Count)
             {
                 return devices[index].DeviceId;

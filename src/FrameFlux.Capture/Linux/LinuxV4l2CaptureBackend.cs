@@ -34,6 +34,8 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
     private int _initialHeight;
     private int _width;
     private int _height;
+    private int _targetOutputWidth;
+    private int _targetOutputHeight;
     private int _bytesPerLine;
     private uint _negotiatedFourCc;
     private MediaCapturePixelFormat _negotiatedPixelFormat;
@@ -66,6 +68,11 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
         MediaOpenOptions openOptions,
         CapturePlayerOptions playerOptions)
     {
+        if ((parsedUri.BackendPreference ?? playerOptions.BackendPreference) == CaptureBackendPreference.WinUsbUvc)
+        {
+            throw new PlatformNotSupportedException("CaptureBackendPreference.WinUsbUvc is only supported on Windows.");
+        }
+
         var records = LinuxV4l2DeviceEnumerator.EnumerateVideoDeviceRecords(includeFormats: false);
         LinuxVideoDeviceRecord? target = null;
 
@@ -196,15 +203,26 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
                     ?? throw new PlatformNotSupportedException("Failed to initialize libturbojpeg decompressor.");
             }
 
+            var negotiatedWidth = checked((int)fmt.Width);
+            var negotiatedHeight = checked((int)fmt.Height);
+            var requestedWidth = parsedUri.Width ?? playerOptions.PreferredWidth;
+            var requestedHeight = parsedUri.Height ?? playerOptions.PreferredHeight;
+            var hasExplicitSize = requestedWidth.HasValue || requestedHeight.HasValue;
+            var (finalOutputWidth, finalOutputHeight) = hasExplicitSize
+                ? CaptureFormatSelector.ResolveTargetOutputSize(requestedWidth, requestedHeight, negotiatedWidth, negotiatedHeight)
+                : (negotiatedWidth, negotiatedHeight);
+            var needsOutputResize = hasExplicitSize &&
+                                    finalOutputWidth > 0 &&
+                                    finalOutputHeight > 0 &&
+                                    (finalOutputWidth != negotiatedWidth || finalOutputHeight != negotiatedHeight);
+
             var allowHardware = openOptions.Video.DecodingPolicy != MediaVideoDecodingPolicy.SoftwareOnly &&
                                 playerOptions.EnableHardwareVideoOutput;
-            var wantDmaBuf = allowHardware && actualFormat == MediaCapturePixelFormat.Nv12;
+            var wantDmaBuf = allowHardware && actualFormat == MediaCapturePixelFormat.Nv12 && !needsOutputResize;
             var requestedBufferCount = wantDmaBuf ? DmaBufMmapBufferCount : DefaultMmapBufferCount;
 
             mappedBuffers = AllocateAndMapBuffers(fd, requestedBufferCount, wantDmaBuf, out var dmaBufActive);
 
-            var negotiatedWidth = checked((int)fmt.Width);
-            var negotiatedHeight = checked((int)fmt.Height);
             var bytesPerLine = fmt.BytesPerLine > 0
                 ? checked((int)fmt.BytesPerLine)
                 : ComputeDefaultBytesPerLine(negotiatedWidth, fmt.PixelFormat);
@@ -216,14 +234,12 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
                 negotiatedHeight,
                 actualFormat);
 
-            var allowExplicitSize = parsedUri.Width.HasValue || parsedUri.Height.HasValue ||
-                                    playerOptions.PreferredWidth.HasValue || playerOptions.PreferredHeight.HasValue;
             var negotiatedVideoFormat = new MediaCaptureVideoFormat(
-                negotiatedWidth,
-                negotiatedHeight,
+                finalOutputWidth,
+                finalOutputHeight,
                 actualFps > 0d ? actualFps : targetFps,
                 actualFormat);
-            var fallbackFormats = allowExplicitSize
+            var fallbackFormats = hasExplicitSize
                 ? []
                 : BuildBandwidthFallbackChain(decodableFormats, negotiatedVideoFormat);
 
@@ -233,6 +249,8 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
                 target.DeviceNodePath,
                 negotiatedWidth,
                 negotiatedHeight,
+                finalOutputWidth,
+                finalOutputHeight,
                 negotiatedVideoFormat.FrameRate,
                 fmt.PixelFormat,
                 actualFormat,
@@ -256,6 +274,8 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
                 _initialHeight = negotiatedHeight;
                 _width = negotiatedWidth;
                 _height = negotiatedHeight;
+                _targetOutputWidth = hasExplicitSize ? finalOutputWidth : 0;
+                _targetOutputHeight = hasExplicitSize ? finalOutputHeight : 0;
                 _bytesPerLine = bytesPerLine;
                 _negotiatedFourCc = fmt.PixelFormat;
                 _negotiatedPixelFormat = actualFormat;
@@ -577,8 +597,10 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
                     requeueNow = false;
                 }
 
+                var deliveredWidth = _targetOutputWidth > 0 ? _targetOutputWidth : _width;
+                var deliveredHeight = _targetOutputHeight > 0 ? _targetOutputHeight : _height;
                 var decodeMs = RuntimeCompat.Elapsed(decodeStart).TotalMilliseconds;
-                onFrame(new CaptureDeliveredFrame(hardwareLease, cpuLease, _width, _height, readMs, decodeMs));
+                onFrame(new CaptureDeliveredFrame(hardwareLease, cpuLease, deliveredWidth, deliveredHeight, readMs, decodeMs));
             }
             catch (Exception exception)
             {
@@ -711,12 +733,46 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
                     return false;
             }
 
+            var outputWidth = _targetOutputWidth > 0 ? _targetOutputWidth : width;
+            var outputHeight = _targetOutputHeight > 0 ? _targetOutputHeight : height;
+            if (outputWidth != width || outputHeight != height)
+            {
+                var scaledStride = checked(outputWidth * 4);
+                var scaledSize = checked(scaledStride * outputHeight);
+                var scaled = _bufferPool.Rent(scaledSize);
+                try
+                {
+                    CapturePixelConverter.ResizeBgra32(dest, width, height, bgraStride, scaled, outputWidth, outputHeight, scaledStride);
+                }
+                catch
+                {
+                    _bufferPool.Return(scaled, scaledSize);
+                    throw;
+                }
+
+                _bufferPool.Return(dest, bgraSize);
+                dest = IntPtr.Zero;
+                try
+                {
+                    cpuLease = CaptureMediaFrameLease.CreateBgraCpu(outputWidth, outputHeight, scaledStride, scaled, scaledSize, _bufferPool);
+                    return true;
+                }
+                catch
+                {
+                    _bufferPool.Return(scaled, scaledSize);
+                    throw;
+                }
+            }
+
             cpuLease = CaptureMediaFrameLease.CreateBgraCpu(width, height, bgraStride, dest, bgraSize, _bufferPool);
             return true;
         }
         catch (Exception ex)
         {
-            _bufferPool.Return(dest, bgraSize);
+            if (dest != IntPtr.Zero)
+            {
+                _bufferPool.Return(dest, bgraSize);
+            }
             error = ex.Message;
             return false;
         }
@@ -1129,6 +1185,8 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
                             _deviceNodePath,
                             _width,
                             _height,
+                            _targetOutputWidth > 0 ? _targetOutputWidth : _width,
+                            _targetOutputHeight > 0 ? _targetOutputHeight : _height,
                             actualFps > 0d ? actualFps : next.FrameRate,
                             fmt.PixelFormat,
                             actualFormat,
@@ -1153,8 +1211,10 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
     private static string BuildDiagnosticsDescription(
         string displayName,
         string deviceNodePath,
-        int width,
-        int height,
+        int captureWidth,
+        int captureHeight,
+        int outputWidth,
+        int outputHeight,
         double fps,
         uint fourCc,
         MediaCapturePixelFormat negotiatedFormat,
@@ -1170,10 +1230,13 @@ internal sealed unsafe class LinuxV4l2CaptureBackend : ICaptureBackend, ICapture
         var fpsText = fps > 0d
             ? $"{fps.ToString("F0", CultureInfo.InvariantCulture)}fps"
             : "?fps";
+        var sizeText = captureWidth != outputWidth || captureHeight != outputHeight
+            ? $"{captureWidth}x{captureHeight} -> {outputWidth}x{outputHeight}"
+            : $"{outputWidth}x{outputHeight}";
         var fallbackNote = string.IsNullOrEmpty(fallbackFrom)
             ? string.Empty
             : $", fallback from {fallbackFrom}";
-        return $"V4L2 [{displayName} ({deviceNodePath}): {width}x{height}@{fpsText} " +
+        return $"V4L2 [{displayName} ({deviceNodePath}): {sizeText}@{fpsText} " +
                $"{LinuxV4l2Interop.FormatFourCc(fourCc)} -> {outputPixelFormat}, {modeTag}{fallbackNote}]";
     }
 

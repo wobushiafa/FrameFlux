@@ -6,6 +6,62 @@ namespace FrameFlux.Capture.Tests;
 public sealed class WindowsLiveCameraIntegrationTests
 {
     [Fact]
+    public void WindowsMediaFoundationInterop_SetsAndReadsPackedFrameSizeAndRateOnMediaType()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        WindowsMediaFoundationInterop.EnsureInitialized();
+        IntPtr mediaType = IntPtr.Zero;
+        try
+        {
+            var hr = WindowsMediaFoundationInterop.MFCreateMediaType(out mediaType);
+            Assert.True(hr >= 0 && mediaType != IntPtr.Zero, $"MFCreateMediaType failed with 0x{hr:X8}");
+
+            Assert.True(WindowsMediaFoundationInterop.AttributesSetGuid(
+                mediaType,
+                WindowsMediaFoundationInterop.MF_MT_MAJOR_TYPE,
+                WindowsMediaFoundationInterop.MFMediaType_Video) >= 0);
+            Assert.True(WindowsMediaFoundationInterop.AttributesSetGuid(
+                mediaType,
+                WindowsMediaFoundationInterop.MF_MT_SUBTYPE,
+                WindowsMediaFoundationInterop.MFVideoFormat_NV12) >= 0);
+
+            var packedSize = WindowsMediaFoundationInterop.PackSize(64, 48);
+            var packedRate = ((ulong)30u << 32) | 1u;
+
+            Assert.True(WindowsMediaFoundationInterop.AttributesSetUInt64(
+                mediaType,
+                WindowsMediaFoundationInterop.MF_MT_FRAME_SIZE,
+                packedSize) >= 0);
+            Assert.True(WindowsMediaFoundationInterop.AttributesSetUInt64(
+                mediaType,
+                WindowsMediaFoundationInterop.MF_MT_FRAME_RATE,
+                packedRate) >= 0);
+            Assert.True(WindowsMediaFoundationInterop.AttributesSetUInt32(
+                mediaType,
+                WindowsMediaFoundationInterop.MF_MT_INTERLACE_MODE,
+                WindowsMediaFoundationInterop.MFVideoInterlace_Progressive) >= 0);
+            Assert.True(WindowsMediaFoundationInterop.AttributesSetUInt64(
+                mediaType,
+                WindowsMediaFoundationInterop.MF_MT_PIXEL_ASPECT_RATIO,
+                WindowsMediaFoundationInterop.PackSize(1, 1)) >= 0);
+
+            Assert.True(WindowsMediaFoundationEnumerator.TryReadVideoFormat(mediaType, out var parsed));
+            Assert.Equal(64, parsed.Width);
+            Assert.Equal(48, parsed.Height);
+            Assert.Equal(30d, parsed.FrameRate);
+            Assert.Equal(MediaCapturePixelFormat.Nv12, parsed.PixelFormat);
+        }
+        finally
+        {
+            WindowsMediaFoundationInterop.SafeRelease(ref mediaType);
+        }
+    }
+
+    [Fact]
     public async Task LiveUsbCamera_EnumeratesStreamsSnapshotsAndReopensCleanly()
     {
         if (!OperatingSystem.IsWindows())

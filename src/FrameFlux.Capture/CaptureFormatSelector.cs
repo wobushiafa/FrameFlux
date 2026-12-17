@@ -54,7 +54,7 @@ internal static class CaptureFormatSelector
             .First();
     }
 
-    private static (int FormatMatch, int FpsTier, int ResolutionScore, double FpsScore, int PixelRank) ComputeScore(
+    private static (int Primary, int Secondary, int Tertiary, double FpsScore, int PixelRank) ComputeScore(
         MediaCaptureVideoFormat candidate,
         int? targetWidth,
         int? targetHeight,
@@ -70,9 +70,10 @@ internal static class CaptureFormatSelector
             ? (Math.Abs(fps - targetFps.Value) <= 1.0d ? 2 : fps >= targetFps.Value ? 1 : 0)
             : (fps >= PreferredMinimumFps ? 1 : 0);
 
+        var hasExplicitResolution = targetWidth.HasValue || targetHeight.HasValue;
         var area = (long)candidate.Width * candidate.Height;
         int resolutionScore;
-        if (targetWidth.HasValue || targetHeight.HasValue)
+        if (hasExplicitResolution)
         {
             var reqW = targetWidth ?? candidate.Width;
             var reqH = targetHeight ?? candidate.Height;
@@ -99,7 +100,46 @@ internal static class CaptureFormatSelector
             ? -Math.Abs(fps - targetFps.Value)
             : Math.Min(fps, 60d);
 
-        return (formatMatch, fpsTier, resolutionScore, fpsScore, GetPixelFormatPriority(candidate.PixelFormat));
+        var pixelRank = GetPixelFormatPriority(candidate.PixelFormat);
+        return hasExplicitResolution
+            ? (resolutionScore, formatMatch, fpsTier, fpsScore, pixelRank)
+            : (formatMatch, fpsTier, resolutionScore, fpsScore, pixelRank);
+    }
+
+    internal static (int Width, int Height) ResolveTargetOutputSize(
+        int? requestedWidth,
+        int? requestedHeight,
+        int nativeWidth,
+        int nativeHeight)
+    {
+        if (requestedWidth.HasValue && requestedHeight.HasValue)
+        {
+            return (requestedWidth.Value, requestedHeight.Value);
+        }
+
+        if (requestedWidth.HasValue)
+        {
+            if (nativeWidth > 0 && nativeHeight > 0 && requestedWidth.Value != nativeWidth)
+            {
+                var scaledHeight = Math.Max(1, (int)Math.Round((double)nativeHeight * requestedWidth.Value / nativeWidth));
+                return (requestedWidth.Value, scaledHeight);
+            }
+
+            return (requestedWidth.Value, nativeHeight > 0 ? nativeHeight : requestedWidth.Value);
+        }
+
+        if (requestedHeight.HasValue)
+        {
+            if (nativeWidth > 0 && nativeHeight > 0 && requestedHeight.Value != nativeHeight)
+            {
+                var scaledWidth = Math.Max(1, (int)Math.Round((double)nativeWidth * requestedHeight.Value / nativeHeight));
+                return (scaledWidth, requestedHeight.Value);
+            }
+
+            return (nativeWidth > 0 ? nativeWidth : requestedHeight.Value, requestedHeight.Value);
+        }
+
+        return (nativeWidth, nativeHeight);
     }
 
     internal static int GetPixelFormatPriority(MediaCapturePixelFormat format) =>

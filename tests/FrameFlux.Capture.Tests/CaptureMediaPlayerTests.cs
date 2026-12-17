@@ -194,6 +194,53 @@ public sealed class CaptureMediaPlayerTests
     }
 
     [Fact]
+    public async Task SharedSession_SeparatesSessionsWhenPreferredSizeOrMaxVideoOptionsDiffer()
+    {
+        using var pool = new CaptureSessionPool();
+        var openCount = 0;
+
+        ICaptureBackend Factory(CaptureFrameBufferPool bufferPool)
+        {
+            Interlocked.Increment(ref openCount);
+            return new FakeCaptureBackend(bufferPool);
+        }
+
+        var source = CaptureSource.FromDeviceIndex(0);
+        var p1 = new CaptureMediaPlayer(
+            new CapturePlayerOptions { PreferredWidth = 640, PreferredHeight = 480 },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+        var p2 = new CaptureMediaPlayer(
+            new CapturePlayerOptions { PreferredWidth = 1280, PreferredHeight = 720 },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+        var p3 = new CaptureMediaPlayer(
+            new CapturePlayerOptions { PreferredWidth = 640, PreferredHeight = 480 },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+
+        var sharedDefault = new MediaOpenOptions { SessionSharing = MediaSessionSharingMode.Shared };
+        var sharedMax640 = new MediaOpenOptions
+        {
+            SessionSharing = MediaSessionSharingMode.Shared,
+            Video = new MediaVideoOptions { MaximumWidth = 640, MaximumHeight = 480 }
+        };
+
+        await p1.OpenAsync(source, sharedDefault);
+        await p2.OpenAsync(source, sharedDefault);
+        await p3.OpenAsync(source, sharedMax640);
+
+        Assert.Equal(3, openCount);
+
+        await p1.DisposeAsync();
+        await p2.DisposeAsync();
+        await p3.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Diagnostics_ReportsActualHardwareVideoActiveFromOpenResult()
     {
         using var pool = new CaptureSessionPool();
@@ -287,6 +334,89 @@ public sealed class CaptureMediaPlayerTests
         await player.OpenAsync(MediaSource.Parse("rtsp://example.com/stream"));
         Assert.Equal(1, captureFactory.CreateCount);
         Assert.Equal(1, fallbackFactory.CreateCount);
+    }
+
+    [Fact]
+    public async Task SharedSession_SeparatesSessionsWhenWinUsbBackendOrBandwidthOptionsDiffer()
+    {
+        using var pool = new CaptureSessionPool();
+        var openCount = 0;
+
+        ICaptureBackend Factory(CaptureFrameBufferPool bufferPool)
+        {
+            Interlocked.Increment(ref openCount);
+            return new FakeCaptureBackend(bufferPool);
+        }
+
+        var shared = new MediaOpenOptions { SessionSharing = MediaSessionSharingMode.Shared };
+        await using var pNative = new CaptureMediaPlayer(
+            new CapturePlayerOptions { BackendPreference = CaptureBackendPreference.Native },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+        await using var pWinUsbAlt4 = new CaptureMediaPlayer(
+            new CapturePlayerOptions { BackendPreference = CaptureBackendPreference.WinUsbUvc, PreferredAlternateSetting = 4 },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+        await using var pWinUsbAlt3 = new CaptureMediaPlayer(
+            new CapturePlayerOptions { BackendPreference = CaptureBackendPreference.WinUsbUvc, PreferredAlternateSetting = 3 },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+        await using var pWinUsbAlt4Duplicate = new CaptureMediaPlayer(
+            new CapturePlayerOptions { BackendPreference = CaptureBackendPreference.WinUsbUvc },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+
+        await pNative.OpenAsync(CaptureSource.FromDeviceIndex(0), shared);
+        await pWinUsbAlt4.OpenAsync(CaptureSource.FromDeviceIndex(0), shared);
+        await pWinUsbAlt3.OpenAsync(CaptureSource.FromDeviceIndex(0), shared);
+        // Same effective key as pWinUsbAlt4 (via URI alt=4), so it should reuse pWinUsbAlt4's session.
+        await pWinUsbAlt4Duplicate.OpenAsync(MediaSource.Parse("capture://video/0?alt=4"), shared);
+
+        await using var pWinUsbAutoBind = new CaptureMediaPlayer(
+            new CapturePlayerOptions
+            {
+                BackendPreference = CaptureBackendPreference.WinUsbUvc,
+                PreferredAlternateSetting = 4,
+                AutoManageWinUsbDriver = true
+            },
+            pool,
+            Factory,
+            (_, _, _, _) => null);
+        await pWinUsbAutoBind.OpenAsync(CaptureSource.FromDeviceIndex(0), shared);
+
+        Assert.Equal(4, openCount);
+    }
+
+    [Fact]
+    public async Task SharedSession_SeparatesSessionsByPhysicalUsbPortWithoutCollidingWithIndexZero()
+    {
+        using var pool = new CaptureSessionPool();
+        var openCount = 0;
+
+        ICaptureBackend Factory(CaptureFrameBufferPool bufferPool)
+        {
+            Interlocked.Increment(ref openCount);
+            return new FakeCaptureBackend(bufferPool);
+        }
+
+        string? Resolver(int index) => index == 0 ? "device-index-0" : null;
+
+        var shared = new MediaOpenOptions { SessionSharing = MediaSessionSharingMode.Shared };
+        await using var pIndex0 = new CaptureMediaPlayer(new CapturePlayerOptions(), pool, Factory, (_, _, _, _) => null, Resolver);
+        await using var pPort1 = new CaptureMediaPlayer(new CapturePlayerOptions(), pool, Factory, (_, _, _, _) => null, Resolver);
+        await using var pPort2 = new CaptureMediaPlayer(new CapturePlayerOptions(), pool, Factory, (_, _, _, _) => null, Resolver);
+        await using var pPort1Duplicate = new CaptureMediaPlayer(new CapturePlayerOptions(), pool, Factory, (_, _, _, _) => null, Resolver);
+
+        await pIndex0.OpenAsync(CaptureSource.FromDeviceIndex(0), shared);
+        await pPort1.OpenAsync(CaptureSource.FromUsbPort(1), shared);
+        await pPort2.OpenAsync(CaptureSource.FromUsbPort(2), shared);
+        await pPort1Duplicate.OpenAsync(CaptureSource.FromUsbPort(1), shared);
+
+        Assert.Equal(3, openCount);
     }
 
     private sealed class FakeVideoOutput(MediaFrameStorageKind preferred) : IMediaVideoOutput

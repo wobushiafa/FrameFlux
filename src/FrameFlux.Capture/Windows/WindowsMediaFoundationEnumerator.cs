@@ -10,7 +10,7 @@ internal static unsafe class WindowsMediaFoundationEnumerator
         WindowsMediaFoundationInterop.EnsureInitialized();
 
         var audioDevices = WindowsWasapiAudioBridge.GetAudioCaptureDevices();
-        var raw = new List<(string DeviceId, string DisplayName, IReadOnlyList<MediaCaptureVideoFormat> Formats, string? PairedAudioDeviceId)>();
+        var raw = new List<(string DeviceId, string DisplayName, IReadOnlyList<MediaCaptureVideoFormat> Formats, string? PairedAudioDeviceId, string? UsbHubInstanceId, int? UsbPortNumber)>();
 
         IntPtr attributes = IntPtr.Zero;
         IntPtr devicesArray = IntPtr.Zero;
@@ -61,8 +61,10 @@ internal static unsafe class WindowsMediaFoundationEnumerator
                             symbolicLink,
                             friendlyName,
                             audioDevices);
+                        var normalizedInstance = WindowsWinUsbDeviceEnumerator.NormalizeDeviceInstanceId(symbolicLink);
+                        WindowsWinUsbInterop.TryGetUsbTopology(normalizedInstance, out var usbHub, out var usbPort);
 
-                        raw.Add((symbolicLink, friendlyName, formats, pairedAudio));
+                        raw.Add((symbolicLink, friendlyName, formats, pairedAudio, usbHub, usbPort));
                     }
                     finally
                     {
@@ -81,6 +83,35 @@ internal static unsafe class WindowsMediaFoundationEnumerator
 
             WindowsMediaFoundationInterop.SafeRelease(ref attributes);
         }
+
+        raw.Sort(static (a, b) =>
+        {
+            var aHasTopo = a.UsbPortNumber.HasValue;
+            var bHasTopo = b.UsbPortNumber.HasValue;
+            if (aHasTopo != bHasTopo)
+            {
+                return aHasTopo ? -1 : 1;
+            }
+
+            if (aHasTopo)
+            {
+                var hubCmp = StringComparer.OrdinalIgnoreCase.Compare(
+                    a.UsbHubInstanceId ?? string.Empty,
+                    b.UsbHubInstanceId ?? string.Empty);
+                if (hubCmp != 0)
+                {
+                    return hubCmp;
+                }
+
+                var portCmp = a.UsbPortNumber!.Value.CompareTo(b.UsbPortNumber!.Value);
+                if (portCmp != 0)
+                {
+                    return portCmp;
+                }
+            }
+
+            return StringComparer.OrdinalIgnoreCase.Compare(a.DeviceId, b.DeviceId);
+        });
 
         return CaptureDeviceDiscovery.AssignUniqueDisplayNames(raw);
     }

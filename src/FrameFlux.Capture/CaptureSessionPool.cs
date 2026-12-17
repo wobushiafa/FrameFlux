@@ -75,14 +75,25 @@ internal sealed record CaptureSessionKey(
     int? Width,
     int? Height,
     double? FrameRate,
+    int? MaximumWidth,
+    int? MaximumHeight,
+    double? MaximumFrameRate,
     CaptureAudioMode AudioMode,
     string? AudioDeviceId,
     MediaVideoDecodingPolicy DecodingPolicy,
-    bool AudioEnabled)
+    bool EnableHardwareVideoOutput,
+    bool AudioEnabled,
+    CaptureBackendPreference BackendPreference,
+    int? AlternateSetting,
+    int? MaximumIsochronousPacketSize,
+    double? MaximumBandwidthMbps,
+    bool AllowAlternateSettingFallback,
+    bool AutoManageWinUsbDriver)
 {
     internal static CaptureSessionKey Create(
         ParsedCaptureUri parsed,
         MediaOpenOptions options,
+        CapturePlayerOptions playerOptions,
         string? resolvedDeviceId = null)
     {
         var canonicalId = !string.IsNullOrWhiteSpace(parsed.DeviceId)
@@ -91,17 +102,29 @@ internal sealed record CaptureSessionKey(
 
         var deviceKey = !string.IsNullOrWhiteSpace(canonicalId)
             ? $"id:{canonicalId.Trim().ToLowerInvariant()}"
-            : $"index:{parsed.DeviceIndex ?? 0}";
+            : parsed.UsbPortNumber.HasValue
+                ? $"usb:{parsed.UsbHubInstanceId?.Trim().ToLowerInvariant() ?? "*"}:port:{parsed.UsbPortNumber.Value}"
+                : $"index:{parsed.DeviceIndex ?? 0}";
         return new CaptureSessionKey(
             deviceKey,
-            parsed.PixelFormat,
-            parsed.Width,
-            parsed.Height,
-            parsed.FrameRate,
+            parsed.PixelFormat ?? playerOptions.PreferredPixelFormat,
+            parsed.Width ?? playerOptions.PreferredWidth,
+            parsed.Height ?? playerOptions.PreferredHeight,
+            parsed.FrameRate ?? playerOptions.PreferredFrameRate,
+            options.Video.MaximumWidth,
+            options.Video.MaximumHeight,
+            options.Video.MaximumFrameRate,
             parsed.AudioMode,
             parsed.AudioDeviceId,
             options.Video.DecodingPolicy,
-            options.Audio.IsEnabled);
+            playerOptions.EnableHardwareVideoOutput,
+            options.Audio.IsEnabled,
+            parsed.BackendPreference ?? playerOptions.BackendPreference,
+            parsed.AlternateSetting ?? playerOptions.PreferredAlternateSetting,
+            parsed.MaximumIsochronousPacketSize ?? playerOptions.MaximumIsochronousPacketSize,
+            parsed.MaximumBandwidthMbps ?? playerOptions.MaximumBandwidthMbps,
+            parsed.AllowAlternateSettingFallback ?? playerOptions.AllowAlternateSettingFallback,
+            parsed.AutoManageWinUsbDriver ?? playerOptions.AutoManageWinUsbDriver);
     }
 }
 

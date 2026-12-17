@@ -19,7 +19,10 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
     private CancellationTokenSource? _cts;
     private int _width;
     private int _height;
+    private int _targetOutputWidth;
+    private int _targetOutputHeight;
     private int _defaultStride;
+    private double _currentFrameRate;
     private MediaCapturePixelFormat _outputPixelFormat;
     private CaptureYuvColorSpace _yuvColorSpace = CaptureYuvColorSpace.Bt601Limited;
     private MediaCaptureVideoFormat? _negotiatedFormat;
@@ -209,23 +212,54 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
                 openOptions.Video,
                 playerOptions);
 
+            AppliedNativeFormat? appliedNative = null;
             if (selectedNative is not null)
             {
-                ApplyBestNativeFormat(sourceReader, selectedNative);
+                appliedNative = ApplyBestNativeFormat(sourceReader, selectedNative);
             }
+
+            var requestedWidth = parsedUri.Width ?? playerOptions.PreferredWidth;
+            var requestedHeight = parsedUri.Height ?? playerOptions.PreferredHeight;
+            var hasExplicitOutputSize = requestedWidth.HasValue || requestedHeight.HasValue;
+            var nativeWidth = appliedNative?.Format.Width ?? selectedNative?.Width ?? 0;
+            var nativeHeight = appliedNative?.Format.Height ?? selectedNative?.Height ?? 0;
+            var (desiredOutputWidth, desiredOutputHeight) = hasExplicitOutputSize
+                ? CaptureFormatSelector.ResolveTargetOutputSize(requestedWidth, requestedHeight, nativeWidth, nativeHeight)
+                : (nativeWidth, nativeHeight);
 
             var negotiatedOutput = ConfigureOutputMediaType(
                 sourceReader,
                 selectedNative,
-                preferGpuNv12: actualHardwareActive);
+                appliedNative,
+                preferGpuNv12: actualHardwareActive,
+                desiredOutputWidth,
+                desiredOutputHeight,
+                hasExplicitOutputSize);
 
             RefreshCurrentOutputMediaType(sourceReader, selectedNative?.PixelFormat);
+
+            var streamWidth = Volatile.Read(ref _width);
+            var streamHeight = Volatile.Read(ref _height);
+            var (finalOutputWidth, finalOutputHeight) = hasExplicitOutputSize
+                ? CaptureFormatSelector.ResolveTargetOutputSize(requestedWidth, requestedHeight, streamWidth, streamHeight)
+                : (streamWidth, streamHeight);
+            var usesCpuResize = hasExplicitOutputSize &&
+                                finalOutputWidth > 0 &&
+                                finalOutputHeight > 0 &&
+                                (finalOutputWidth != streamWidth || finalOutputHeight != streamHeight);
+            var deliveredPixelFormat = usesCpuResize ? MediaCapturePixelFormat.Bgra32 : negotiatedOutput;
 
             lock (_sync)
             {
                 _mediaSource = mediaSource;
                 _sourceReader = sourceReader;
-                _negotiatedFormat = selectedNative ?? new MediaCaptureVideoFormat(_width, _height, 30d, _outputPixelFormat);
+                Volatile.Write(ref _targetOutputWidth, hasExplicitOutputSize ? finalOutputWidth : 0);
+                Volatile.Write(ref _targetOutputHeight, hasExplicitOutputSize ? finalOutputHeight : 0);
+                var actualFps = _currentFrameRate > 0d
+                    ? _currentFrameRate
+                    : (appliedNative?.Format.FrameRate ?? selectedNative?.FrameRate ?? 30d);
+                var nativePixelFormat = appliedNative?.Format.PixelFormat ?? selectedNative?.PixelFormat ?? _outputPixelFormat;
+                _negotiatedFormat = new MediaCaptureVideoFormat(finalOutputWidth, finalOutputHeight, actualFps, nativePixelFormat);
                 _deviceDisplayName = targetDevice.UniqueDisplayName;
                 _hardwareActive = actualHardwareActive;
 #if NET8_0_OR_GREATER
@@ -247,15 +281,18 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
 #else
             var modeTag = "CPU Software";
 #endif
+            var sizeText = usesCpuResize
+                ? $"{streamWidth}x{streamHeight} -> {finalOutputWidth}x{finalOutputHeight}"
+                : $"{finalOutputWidth}x{finalOutputHeight}";
             var diag =
-                $"MediaFoundation [{_deviceDisplayName}: {_width}x{_height}@{fpsText} {_negotiatedFormat.PixelFormat} -> {negotiatedOutput}, {modeTag}]";
+                $"MediaFoundation [{_deviceDisplayName}: {sizeText}@{fpsText} {_negotiatedFormat.PixelFormat} -> {deliveredPixelFormat}, {modeTag}]";
 
             return new CaptureOpenResult(
                 targetDevice.DeviceId,
                 _deviceDisplayName,
                 targetDevice.PairedAudioDeviceId,
                 _negotiatedFormat,
-                negotiatedOutput,
+                deliveredPixelFormat,
                 diag,
                 IsHardwareVideoActive: actualHardwareActive);
         }
@@ -490,11 +527,17 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
             return null;
         }
 
+        var targetWidth = Volatile.Read(ref _targetOutputWidth);
+        var targetHeight = Volatile.Read(ref _targetOutputHeight);
+        var needsCpuResize = targetWidth > 0 && targetHeight > 0 && (targetWidth != width || targetHeight != height);
+        var outputWidth = needsCpuResize ? targetWidth : width;
+        var outputHeight = needsCpuResize ? targetHeight : height;
+
         CaptureMediaFrameLease? d3d11Lease = null;
 
 #if NET8_0_OR_GREATER
         // Fast path 1: True GPU-to-GPU zero-readback path via IMFDXGIBuffer when DXGI Device Manager is active.
-        if (wantD3D11 && _hardwareActive && _dxgiManagerActive && _d3d11Pool is not null)
+        if (!needsCpuResize && wantD3D11 && _hardwareActive && _dxgiManagerActive && _d3d11Pool is not null)
         {
             if (TryExtractDxgiGpuLease(sample, width, height, out d3d11Lease) && !wantCpu)
             {
@@ -580,7 +623,7 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
 
 #if NET8_0_OR_GREATER
                 // Fast path 2: Direct NV12 upload to GPU Format.NV12 texture (2.67x less PCIe bandwidth, zero CPU YUV conversion).
-                if (d3d11Lease is null && wantD3D11 && _hardwareActive && _d3d11Pool is not null)
+                if (!needsCpuResize && d3d11Lease is null && wantD3D11 && _hardwareActive && _d3d11Pool is not null)
                 {
                     if (_d3d11Pool.TryUploadNv12Frame(yPlane, pitch, uvPlane, pitch, width, height, out d3d11Lease) &&
                         !wantCpu)
@@ -593,6 +636,8 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
                 return ConvertAndDeliverCpuBackedFrame(
                     width,
                     height,
+                    outputWidth,
+                    outputHeight,
                     wantD3D11,
                     wantCpu,
                     readMs,
@@ -622,6 +667,8 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
                 return ConvertAndDeliverCpuBackedFrame(
                     width,
                     height,
+                    outputWidth,
+                    outputHeight,
                     wantD3D11,
                     wantCpu,
                     readMs,
@@ -647,6 +694,8 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
             return ConvertAndDeliverCpuBackedFrame(
                 width,
                 height,
+                outputWidth,
+                outputHeight,
                 wantD3D11,
                 wantCpu,
                 readMs,
@@ -679,8 +728,10 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
     }
 
     private CaptureDeliveredFrame ConvertAndDeliverCpuBackedFrame(
-        int width,
-        int height,
+        int srcWidth,
+        int srcHeight,
+        int dstWidth,
+        int dstHeight,
         bool wantD3D11,
         bool wantCpu,
         double readMs,
@@ -688,20 +739,50 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
         CaptureMediaFrameLease? existingD3D11Lease,
         Action<IntPtr, int> convertToBgra)
     {
-        var bgraStride = checked(width * 4);
-        var bgraSize = checked(bgraStride * height);
-        var bgraBuffer = _bufferPool.Rent(bgraSize);
+        var needsResize = dstWidth != srcWidth || dstHeight != srcHeight;
+        var srcBgraStride = checked(srcWidth * 4);
+        var srcBgraSize = checked(srcBgraStride * srcHeight);
+        var dstBgraStride = checked(dstWidth * 4);
+        var dstBgraSize = checked(dstBgraStride * dstHeight);
+
+        var bgraBuffer = IntPtr.Zero;
         var ownershipTransferredToCpuLease = false;
         var d3d11Lease = existingD3D11Lease;
 
         try
         {
-            convertToBgra(bgraBuffer, bgraStride);
+            if (needsResize)
+            {
+                var srcBuffer = _bufferPool.Rent(srcBgraSize);
+                try
+                {
+                    convertToBgra(srcBuffer, srcBgraStride);
+                    bgraBuffer = _bufferPool.Rent(dstBgraSize);
+                    CapturePixelConverter.ResizeBgra32(
+                        srcBuffer,
+                        srcWidth,
+                        srcHeight,
+                        srcBgraStride,
+                        bgraBuffer,
+                        dstWidth,
+                        dstHeight,
+                        dstBgraStride);
+                }
+                finally
+                {
+                    _bufferPool.Return(srcBuffer, srcBgraSize);
+                }
+            }
+            else
+            {
+                bgraBuffer = _bufferPool.Rent(dstBgraSize);
+                convertToBgra(bgraBuffer, dstBgraStride);
+            }
 
 #if NET8_0_OR_GREATER
             if (d3d11Lease is null && wantD3D11 && _hardwareActive && _d3d11Pool is not null)
             {
-                _d3d11Pool.TryUploadBgraFrame(bgraBuffer, width, height, bgraStride, out d3d11Lease);
+                _d3d11Pool.TryUploadBgraFrame(bgraBuffer, dstWidth, dstHeight, dstBgraStride, out d3d11Lease);
             }
 #endif
 
@@ -709,17 +790,17 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
             if (wantCpu || d3d11Lease is null)
             {
                 cpuLease = CaptureMediaFrameLease.CreateBgraCpu(
-                    width,
-                    height,
-                    bgraStride,
+                    dstWidth,
+                    dstHeight,
+                    dstBgraStride,
                     bgraBuffer,
-                    bgraSize,
+                    dstBgraSize,
                     _bufferPool);
                 ownershipTransferredToCpuLease = true;
             }
 
             var decodeMs = RuntimeCompat.Elapsed(decodeStartTicks).TotalMilliseconds;
-            return new CaptureDeliveredFrame(d3d11Lease, cpuLease, width, height, readMs, decodeMs);
+            return new CaptureDeliveredFrame(d3d11Lease, cpuLease, dstWidth, dstHeight, readMs, decodeMs);
         }
         catch
         {
@@ -728,9 +809,9 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
         }
         finally
         {
-            if (!ownershipTransferredToCpuLease)
+            if (!ownershipTransferredToCpuLease && bgraBuffer != IntPtr.Zero)
             {
-                _bufferPool.Return(bgraBuffer, bgraSize);
+                _bufferPool.Return(bgraBuffer, dstBgraSize);
             }
         }
     }
@@ -836,68 +917,234 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
         uvPlane = (IntPtr)(uvBase + (absPitch * (uvHeight - 1)));
     }
 
-    private static void ApplyBestNativeFormat(IntPtr sourceReader, MediaCaptureVideoFormat target)
-    {
-        for (uint typeIndex = 0; ; typeIndex++)
-        {
-            var hr = WindowsMediaFoundationInterop.SourceReaderGetNativeMediaType(
-                sourceReader,
-                WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-                typeIndex,
-                out var mediaType);
-            if (hr == WindowsMediaFoundationInterop.MF_E_NO_MORE_TYPES || hr < 0 || mediaType == IntPtr.Zero)
-            {
-                break;
-            }
+    private readonly record struct AppliedNativeFormat(
+        MediaCaptureVideoFormat Format,
+        ulong PackedFrameSize,
+        ulong PackedFrameRate);
 
-            try
+    private static AppliedNativeFormat? ApplyBestNativeFormat(IntPtr sourceReader, MediaCaptureVideoFormat target)
+    {
+        IntPtr sourceReaderEx = IntPtr.Zero;
+        if (WindowsMediaFoundationInterop.QueryInterface(
+                sourceReader,
+                WindowsMediaFoundationInterop.IID_IMFSourceReaderEx,
+                out sourceReaderEx) < 0)
+        {
+            sourceReaderEx = IntPtr.Zero;
+        }
+
+        try
+        {
+            for (uint typeIndex = 0; ; typeIndex++)
             {
-                if (WindowsMediaFoundationEnumerator.TryReadVideoFormat(mediaType, out var candidate) &&
-                    candidate.Width == target.Width &&
-                    candidate.Height == target.Height &&
-                    candidate.PixelFormat == target.PixelFormat &&
-                    Math.Abs(candidate.FrameRate - target.FrameRate) <= 0.5d)
+                var hr = WindowsMediaFoundationInterop.SourceReaderGetNativeMediaType(
+                    sourceReader,
+                    WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                    typeIndex,
+                    out var mediaType);
+                if (hr == WindowsMediaFoundationInterop.MF_E_NO_MORE_TYPES || hr < 0 || mediaType == IntPtr.Zero)
                 {
-                    _ = WindowsMediaFoundationInterop.SourceReaderSetCurrentMediaType(
-                        sourceReader,
-                        WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-                        mediaType);
-                    return;
+                    break;
+                }
+
+                try
+                {
+                    if (WindowsMediaFoundationEnumerator.TryReadVideoFormat(mediaType, out var candidate) &&
+                        candidate.Width == target.Width &&
+                        candidate.Height == target.Height &&
+                        candidate.PixelFormat == target.PixelFormat &&
+                        Math.Abs(candidate.FrameRate - target.FrameRate) <= 0.5d)
+                    {
+                        var packedSize = WindowsMediaFoundationInterop.AttributesGetUInt64(
+                            mediaType,
+                            WindowsMediaFoundationInterop.MF_MT_FRAME_SIZE,
+                            out var rawSize) >= 0
+                            ? rawSize
+                            : WindowsMediaFoundationInterop.PackSize(candidate.Width, candidate.Height);
+                        var packedRate = WindowsMediaFoundationInterop.AttributesGetUInt64(
+                            mediaType,
+                            WindowsMediaFoundationInterop.MF_MT_FRAME_RATE,
+                            out var rawRate) >= 0
+                            ? rawRate
+                            : 0ul;
+
+                        var applied = false;
+                        if (sourceReaderEx != IntPtr.Zero &&
+                            WindowsMediaFoundationInterop.SourceReaderExSetNativeMediaType(
+                                sourceReaderEx,
+                                WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                                mediaType,
+                                out _) >= 0)
+                        {
+                            applied = true;
+                        }
+                        else if (WindowsMediaFoundationInterop.SourceReaderSetCurrentMediaType(
+                                     sourceReader,
+                                     WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                                     mediaType) >= 0)
+                        {
+                            applied = true;
+                        }
+
+                        if (applied)
+                        {
+                            return new AppliedNativeFormat(candidate, packedSize, packedRate);
+                        }
+                    }
+                }
+                finally
+                {
+                    WindowsMediaFoundationInterop.SafeRelease(ref mediaType);
                 }
             }
-            finally
-            {
-                WindowsMediaFoundationInterop.SafeRelease(ref mediaType);
-            }
+
+            return null;
+        }
+        finally
+        {
+            WindowsMediaFoundationInterop.SafeRelease(ref sourceReaderEx);
         }
     }
 
     private static MediaCapturePixelFormat ConfigureOutputMediaType(
         IntPtr sourceReader,
         MediaCaptureVideoFormat? nativeFormat,
-        bool preferGpuNv12)
+        AppliedNativeFormat? appliedNative,
+        bool preferGpuNv12,
+        int desiredOutputWidth,
+        int desiredOutputHeight,
+        bool hasExplicitOutputSize)
     {
+        var effectiveNative = appliedNative?.Format ?? nativeFormat;
         var candidates = new List<MediaCapturePixelFormat>();
         if (preferGpuNv12)
         {
             // When hardware GPU presentation is enabled, prefer NV12 first even for native YUY2 webcams
             // so Media Foundation's GPU video processor handles YUY2->NV12 without CPU conversion + 4Bpp BGRA upload.
-            if (nativeFormat is { PixelFormat: MediaCapturePixelFormat.Bgra32 })
+            if (effectiveNative is { PixelFormat: MediaCapturePixelFormat.Bgra32 })
             {
                 candidates.Add(MediaCapturePixelFormat.Bgra32);
             }
 
             candidates.Add(MediaCapturePixelFormat.Nv12);
         }
-        else if (nativeFormat is { PixelFormat: MediaCapturePixelFormat.Nv12 or MediaCapturePixelFormat.Yuy2 or MediaCapturePixelFormat.Bgra32 })
+        else if (effectiveNative is { PixelFormat: MediaCapturePixelFormat.Nv12 or MediaCapturePixelFormat.Yuy2 or MediaCapturePixelFormat.Bgra32 })
         {
-            candidates.Add(nativeFormat.PixelFormat);
+            candidates.Add(effectiveNative.PixelFormat);
         }
 
         if (!candidates.Contains(MediaCapturePixelFormat.Nv12)) candidates.Add(MediaCapturePixelFormat.Nv12);
         if (!candidates.Contains(MediaCapturePixelFormat.Bgra32)) candidates.Add(MediaCapturePixelFormat.Bgra32);
         if (!candidates.Contains(MediaCapturePixelFormat.Yuy2)) candidates.Add(MediaCapturePixelFormat.Yuy2);
 
+        var nativeWidth = effectiveNative?.Width ?? 0;
+        var nativeHeight = effectiveNative?.Height ?? 0;
+        var nativePackedFrameSize = appliedNative is { PackedFrameSize: > 0 }
+            ? appliedNative.Value.PackedFrameSize
+            : (nativeWidth > 0 && nativeHeight > 0 ? WindowsMediaFoundationInterop.PackSize(nativeWidth, nativeHeight) : 0ul);
+        var packedFrameRate = appliedNative?.PackedFrameRate ?? 0ul;
+        var needsCustomScaling = hasExplicitOutputSize &&
+                                 desiredOutputWidth > 0 &&
+                                 desiredOutputHeight > 0 &&
+                                 (desiredOutputWidth != nativeWidth || desiredOutputHeight != nativeHeight);
+
+        // Pass 0: When the caller explicitly requested a custom resolution not exposed natively by the webcam
+        // (for example 64x48), first try letting Media Foundation's Video Processor MFT scale directly on GPU/MF.
+        if (needsCustomScaling)
+        {
+            var customPackedSize = WindowsMediaFoundationInterop.PackSize(desiredOutputWidth, desiredOutputHeight);
+            foreach (var candidate in candidates)
+            {
+                if (!SupportsDimensions(candidate, desiredOutputWidth, desiredOutputHeight))
+                {
+                    continue;
+                }
+
+                var subtype = WindowsMediaFoundationInterop.MapPixelFormatToSubtype(candidate);
+                if (subtype == Guid.Empty)
+                {
+                    continue;
+                }
+
+                if (TrySetOutputMediaType(
+                        sourceReader,
+                        subtype,
+                        candidate,
+                        customPackedSize,
+                        packedFrameRate,
+                        desiredOutputWidth,
+                        desiredOutputHeight,
+                        includeProcessorHints: true))
+                {
+                    return candidate;
+                }
+
+                if (appliedNative is { } restoreNative)
+                {
+                    _ = ApplyBestNativeFormat(sourceReader, restoreNative.Format);
+                }
+            }
+        }
+
+        // If the applied native format already matches our top-priority output format and dimensions,
+        // keep it untouched instead of sending a partial media type that can reset the device resolution.
+        if (appliedNative is { } native &&
+            candidates.Count > 0 &&
+            native.Format.PixelFormat == candidates[0] &&
+            TryReadCurrentMediaType(sourceReader, out var currentFormat) &&
+            currentFormat.PixelFormat == candidates[0] &&
+            currentFormat.Width == nativeWidth &&
+            currentFormat.Height == nativeHeight)
+        {
+            return candidates[0];
+        }
+
+        // Pass 1: Explicitly preserve target MF_MT_FRAME_SIZE (and MF_MT_FRAME_RATE when accepted)
+        // so IMFSourceReader does not fall back to the camera's default native resolution.
+        if (nativePackedFrameSize != 0)
+        {
+            foreach (var candidate in candidates)
+            {
+                var subtype = WindowsMediaFoundationInterop.MapPixelFormatToSubtype(candidate);
+                if (subtype == Guid.Empty)
+                {
+                    continue;
+                }
+
+                if (TrySetOutputMediaType(
+                        sourceReader,
+                        subtype,
+                        candidate,
+                        nativePackedFrameSize,
+                        packedFrameRate,
+                        nativeWidth,
+                        nativeHeight,
+                        includeProcessorHints: false))
+                {
+                    return candidate;
+                }
+
+                // Restore the selected native format if a rejected conversion attempt disturbed the stream.
+                if (appliedNative is { } restoreNative)
+                {
+                    _ = ApplyBestNativeFormat(sourceReader, restoreNative.Format);
+                }
+            }
+
+            // Pass 2: If color conversion failed to preserve the target resolution, keep the native
+            // uncompressed stream directly rather than dropping back to the default camera resolution.
+            if (appliedNative is { Format.PixelFormat: MediaCapturePixelFormat.Nv12 or MediaCapturePixelFormat.Yuy2 or MediaCapturePixelFormat.Bgra32 } uncompressedNative &&
+                ApplyBestNativeFormat(sourceReader, uncompressedNative.Format) is not null &&
+                TryReadCurrentMediaType(sourceReader, out var restoredFormat) &&
+                restoredFormat.PixelFormat == uncompressedNative.Format.PixelFormat &&
+                restoredFormat.Width == nativeWidth &&
+                restoredFormat.Height == nativeHeight)
+            {
+                return uncompressedNative.Format.PixelFormat;
+            }
+        }
+
+        // Pass 3: Final fallback for devices without enumerable native types or non-standard drivers.
         foreach (var candidate in candidates)
         {
             var subtype = WindowsMediaFoundationInterop.MapPixelFormatToSubtype(candidate);
@@ -906,39 +1153,203 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
                 continue;
             }
 
-            IntPtr mediaType = IntPtr.Zero;
-            try
+            if (TrySetOutputMediaType(
+                    sourceReader,
+                    subtype,
+                    candidate,
+                    packedFrameSize: 0,
+                    packedFrameRate: 0,
+                    expectedWidth: 0,
+                    expectedHeight: 0,
+                    includeProcessorHints: false))
             {
-                if (WindowsMediaFoundationInterop.MFCreateMediaType(out mediaType) < 0 || mediaType == IntPtr.Zero)
-                {
-                    continue;
-                }
-
-                _ = WindowsMediaFoundationInterop.AttributesSetGuid(
-                    mediaType,
-                    WindowsMediaFoundationInterop.MF_MT_MAJOR_TYPE,
-                    WindowsMediaFoundationInterop.MFMediaType_Video);
-                _ = WindowsMediaFoundationInterop.AttributesSetGuid(
-                    mediaType,
-                    WindowsMediaFoundationInterop.MF_MT_SUBTYPE,
-                    subtype);
-
-                if (WindowsMediaFoundationInterop.SourceReaderSetCurrentMediaType(
-                        sourceReader,
-                        WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-                        mediaType) >= 0)
-                {
-                    return candidate;
-                }
-            }
-            finally
-            {
-                WindowsMediaFoundationInterop.SafeRelease(ref mediaType);
+                return candidate;
             }
         }
 
         throw new InvalidOperationException(
             "Unable to negotiate a supported uncompressed output format (NV12, RGB32, or YUY2) from the capture device.");
+    }
+
+    private static bool SupportsDimensions(MediaCapturePixelFormat format, int width, int height) =>
+        format switch
+        {
+            MediaCapturePixelFormat.Nv12 => width >= 2 && height >= 2 && (width & 1) == 0 && (height & 1) == 0,
+            MediaCapturePixelFormat.Yuy2 => width >= 2 && height >= 1 && (width & 1) == 0,
+            MediaCapturePixelFormat.Bgra32 => width >= 1 && height >= 1,
+            _ => false
+        };
+
+    private static bool TrySetOutputMediaType(
+        IntPtr sourceReader,
+        Guid subtype,
+        MediaCapturePixelFormat expectedPixelFormat,
+        ulong packedFrameSize,
+        ulong packedFrameRate,
+        int expectedWidth,
+        int expectedHeight,
+        bool includeProcessorHints)
+    {
+        if (includeProcessorHints)
+        {
+            if (packedFrameSize != 0 && packedFrameRate != 0 &&
+                TrySetOutputMediaTypeCore(
+                    sourceReader,
+                    subtype,
+                    expectedPixelFormat,
+                    packedFrameSize,
+                    packedFrameRate,
+                    expectedWidth,
+                    expectedHeight,
+                    includeProcessorHints: true))
+            {
+                return true;
+            }
+
+            if (TrySetOutputMediaTypeCore(
+                    sourceReader,
+                    subtype,
+                    expectedPixelFormat,
+                    packedFrameSize,
+                    packedFrameRate: 0,
+                    expectedWidth,
+                    expectedHeight,
+                    includeProcessorHints: true))
+            {
+                return true;
+            }
+        }
+
+        if (packedFrameSize != 0 && packedFrameRate != 0 &&
+            TrySetOutputMediaTypeCore(
+                sourceReader,
+                subtype,
+                expectedPixelFormat,
+                packedFrameSize,
+                packedFrameRate,
+                expectedWidth,
+                expectedHeight,
+                includeProcessorHints: false))
+        {
+            return true;
+        }
+
+        return TrySetOutputMediaTypeCore(
+            sourceReader,
+            subtype,
+            expectedPixelFormat,
+            packedFrameSize,
+            packedFrameRate: 0,
+            expectedWidth,
+            expectedHeight,
+            includeProcessorHints: false);
+    }
+
+    private static bool TrySetOutputMediaTypeCore(
+        IntPtr sourceReader,
+        Guid subtype,
+        MediaCapturePixelFormat expectedPixelFormat,
+        ulong packedFrameSize,
+        ulong packedFrameRate,
+        int expectedWidth,
+        int expectedHeight,
+        bool includeProcessorHints)
+    {
+        IntPtr mediaType = IntPtr.Zero;
+        try
+        {
+            if (WindowsMediaFoundationInterop.MFCreateMediaType(out mediaType) < 0 || mediaType == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (WindowsMediaFoundationInterop.AttributesSetGuid(
+                    mediaType,
+                    WindowsMediaFoundationInterop.MF_MT_MAJOR_TYPE,
+                    WindowsMediaFoundationInterop.MFMediaType_Video) < 0 ||
+                WindowsMediaFoundationInterop.AttributesSetGuid(
+                    mediaType,
+                    WindowsMediaFoundationInterop.MF_MT_SUBTYPE,
+                    subtype) < 0)
+            {
+                return false;
+            }
+
+            if (packedFrameSize != 0 &&
+                WindowsMediaFoundationInterop.AttributesSetUInt64(
+                    mediaType,
+                    WindowsMediaFoundationInterop.MF_MT_FRAME_SIZE,
+                    packedFrameSize) < 0)
+            {
+                return false;
+            }
+
+            if (packedFrameRate != 0 &&
+                WindowsMediaFoundationInterop.AttributesSetUInt64(
+                    mediaType,
+                    WindowsMediaFoundationInterop.MF_MT_FRAME_RATE,
+                    packedFrameRate) < 0)
+            {
+                return false;
+            }
+
+            if (includeProcessorHints)
+            {
+                _ = WindowsMediaFoundationInterop.AttributesSetUInt32(
+                    mediaType,
+                    WindowsMediaFoundationInterop.MF_MT_INTERLACE_MODE,
+                    WindowsMediaFoundationInterop.MFVideoInterlace_Progressive);
+                _ = WindowsMediaFoundationInterop.AttributesSetUInt64(
+                    mediaType,
+                    WindowsMediaFoundationInterop.MF_MT_PIXEL_ASPECT_RATIO,
+                    WindowsMediaFoundationInterop.PackSize(1, 1));
+            }
+
+            if (WindowsMediaFoundationInterop.SourceReaderSetCurrentMediaType(
+                    sourceReader,
+                    WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                    mediaType) < 0)
+            {
+                return false;
+            }
+
+            if (expectedWidth > 0 && expectedHeight > 0)
+            {
+                return TryReadCurrentMediaType(sourceReader, out var actual) &&
+                       actual.Width == expectedWidth &&
+                       actual.Height == expectedHeight &&
+                       actual.PixelFormat == expectedPixelFormat;
+            }
+
+            return true;
+        }
+        finally
+        {
+            WindowsMediaFoundationInterop.SafeRelease(ref mediaType);
+        }
+    }
+
+    private static bool TryReadCurrentMediaType(IntPtr sourceReader, out MediaCaptureVideoFormat format)
+    {
+        format = default!;
+        IntPtr currentType = IntPtr.Zero;
+        try
+        {
+            if (WindowsMediaFoundationInterop.SourceReaderGetCurrentMediaType(
+                    sourceReader,
+                    WindowsMediaFoundationInterop.MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                    out currentType) < 0 ||
+                currentType == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            return WindowsMediaFoundationEnumerator.TryReadVideoFormat(currentType, out format);
+        }
+        finally
+        {
+            WindowsMediaFoundationInterop.SafeRelease(ref currentType);
+        }
     }
 
     private void RefreshCurrentOutputMediaType(IntPtr sourceReader, MediaCapturePixelFormat? nativePixelFormat)
@@ -970,6 +1381,14 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
                     out var subtype) >= 0)
             {
                 _outputPixelFormat = WindowsMediaFoundationInterop.MapSubtypeToPixelFormat(subtype);
+            }
+
+            if (WindowsMediaFoundationInterop.AttributesGetUInt64(
+                    currentType,
+                    WindowsMediaFoundationInterop.MF_MT_FRAME_RATE,
+                    out var packedRate) >= 0)
+            {
+                _currentFrameRate = Math.Round(WindowsMediaFoundationInterop.UnpackFrameRate(packedRate), 3);
             }
 
             var stride = 0;
