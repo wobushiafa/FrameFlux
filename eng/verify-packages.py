@@ -1,13 +1,24 @@
 """Validate release package identities, dependencies, sources and native layouts."""
+import argparse
 import hashlib
 import re
 import struct
-import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-directory = Path(sys.argv[1])
+parser = argparse.ArgumentParser(description="Validate FrameFlux NuGet release packages.")
+parser.add_argument("directory", type=Path, help="Directory containing .nupkg/.snupkg files.")
+parser.add_argument(
+    "--mode",
+    choices=("managed", "native", "all"),
+    default="all",
+    help="Package set to validate: managed (12), native (3), or all (15).",
+)
+args = parser.parse_args()
+directory = args.directory
+mode = args.mode
+
 managed = {
     "FrameFlux.Abstractions", "FrameFlux.Presentation", "FrameFlux.Capture",
     "FrameFlux.FFmpeg", "FrameFlux.FFmpeg.Android", "FrameFlux.WebRtc",
@@ -40,6 +51,16 @@ source_hashes = {
     "source/cpu-features-0.11.0.tar.gz": "ab2463f2d38fcaff1ce806be8e4c91333449931f5e02009d543b2569a3fa471a",
 }
 components = {"avcodec": 63, "avfilter": 12, "avformat": 63, "avutil": 61, "swresample": 7, "swscale": 10}
+
+expected_identities = (
+    managed
+    if mode == "managed"
+    else set(native_rids.keys())
+    if mode == "native"
+    else managed | native_rids.keys()
+)
+expected_snupkg_count = len(managed) if mode in ("managed", "all") else 0
+
 identities = set()
 versions = set()
 for path in sorted(directory.glob("*.nupkg")):
@@ -53,6 +74,7 @@ for path in sorted(directory.glob("*.nupkg")):
         identity = metadata.findtext("id")
         version = metadata.findtext("version")
         assert identity not in identities, f"Duplicate package: {identity}"
+        assert identity in expected_identities, f"Unexpected package for mode '{mode}': {identity}"
         identities.add(identity)
         versions.add(version)
         assert metadata.findtext("readme") in names, f"Missing README: {identity}"
@@ -122,7 +144,9 @@ for path in sorted(directory.glob("*.nupkg")):
             assert set(binaries) == expected, f"Wrong native file set: {identity}"
             assert any(name.startswith("source-build/") for name in names), f"Missing build records: {identity}"
         print(f"Verified {identity} {version}")
-assert identities == managed | native_rids.keys(), f"Missing packages: {(managed | native_rids.keys()) - identities}"
+
+assert identities == expected_identities, f"Missing packages: {expected_identities - identities}"
 assert len(versions) == 1, f"Mixed release versions: {versions}"
-assert len(list(directory.glob("*.snupkg"))) == len(managed), f"Expected {len(managed)} managed symbol packages"
-print(f"Verified all {len(managed) + len(native_rids)} NuGet packages and {len(managed)} symbol packages.")
+snupkgs = list(directory.glob("*.snupkg"))
+assert len(snupkgs) == expected_snupkg_count, f"Expected {expected_snupkg_count} symbol packages, found {len(snupkgs)}"
+print(f"Verified {len(expected_identities)} NuGet package(s) and {len(snupkgs)} symbol package(s) [mode={mode}].")

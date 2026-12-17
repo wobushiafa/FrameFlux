@@ -1,30 +1,51 @@
 # FrameFlux 发布指南
 
-0.2.1 版本共发布 **12 个托管 NuGet 包** 与 **3 个可选原生 FFmpeg 资产包**。托管包采用 MIT 许可；原生包许可记录在 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) 及各自包内许可文件中。
+FrameFlux 采用 **托管包与原生 FFmpeg 资产包解耦发布** 策略：
+- **12 个托管 NuGet 包**（MIT 许可）：跟随主版本号（如 `0.2.2`）发布，并附带 `.snupkg` 符号包。
+- **3 个可选原生 FFmpeg 资产包**（`FrameFlux.FFmpeg.NativeAssets.*`，LGPL-3.0-or-later 许可）：仅在升级 FFmpeg 版本、增减 RID 或调整编译参数时独立发布；托管包小版本迭代无需重复发布体积庞大的原生资产包。
 
 ## 校验与打包
 
-发布前需执行完整 Release 构建、单元测试及必要的原生播放冒烟测试。Android 64 位二进制必须在不启用豁免开关的前提下通过 16 KB ELF LOAD 页对齐校验；Windows 与 Linux 包必须包含完整匹配的 FFmpeg ABI 家族以及记录在案的源码与构建配方。
+### 托管包发布校验（常规 `v*` 发版）
+
+```powershell
+dotnet build FrameFlux.slnx -c Release -p:FrameFluxAllowUnsupportedAndroidPageAlignment=true
+dotnet test tests/FrameFlux.Capture.Tests/FrameFlux.Capture.Tests.csproj -c Release
+dotnet test tests/FrameFlux.FFmpeg.Tests/FrameFlux.FFmpeg.Tests.csproj -c Release
+dotnet test tests/FrameFlux.WebRtc.Tests/FrameFlux.WebRtc.Tests.csproj -c Release
+dotnet test tests/FrameFlux.Presentation.Api.Tests/FrameFlux.Presentation.Api.Tests.csproj -c Release
+./eng/pack-managed.ps1 -Version 0.2.2
+python eng/verify-packages.py artifacts/packages/managed --mode managed
+```
+
+### 原生资产包发布校验（仅在原生库变动时）
+
+原生二进制需先确保 Git LFS 已拉取并准备好对应源码归档：
 
 ```powershell
 ./eng/prepare-native-sources.ps1
-dotnet build FrameFlux.slnx -c Release
-dotnet test FrameFlux.slnx -c Release --no-build
-./eng/pack-managed.ps1
+dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Windows/FrameFlux.FFmpeg.NativeAssets.Windows.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1
+dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Linux/FrameFlux.FFmpeg.NativeAssets.Linux.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1
+dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Android/FrameFlux.FFmpeg.NativeAssets.Android.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1
+python eng/verify-packages.py artifacts/packages/native --mode native
 ```
 
-- `eng/prepare-native-sources.ps1` 会下载固定版本源码归档并校验 SHA-256；原生包打包时必须具备对应源码。
-- CI 发布流水线（`.github/workflows/publish-nuget.yml`）会拉取 Git LFS 二进制、打包全部 15 个项目并执行 `eng/verify-packages.py`，校验包标识、精确内部依赖版本、许可文件、源码随包、原生架构、Android 对齐与 Linux glibc 要求。示例项目（`examples/*`）绝不可被打包为 NuGet 包。
+- `eng/verify-packages.py` 支持 `--mode managed`（12 托管 + 12 符号包）、`--mode native`（3 原生包：源码 SHA-256、PE/ELF 架构、Linux glibc <= 2.35、Android 64 位 16 KB 页对齐）与 `--mode all`（全部 15 包）。
+- 示例项目（`examples/*`）绝不可被打包为 NuGet 包。
 
 ## 原生运行时支持范围
 
 - **Windows**：`x64`、`x86`、`ARM64`，FFmpeg 9.0.1，启用 D3D11VA/DXVA2 与 Schannel，静态链接 MinGW/llvm-mingw 运行时。
-- **Linux**：`x64`、`ARM64`、`x86`、`ARM32`（`armhf`），要求 glibc 2.35 及以上。`x64`/`x86` 另需宿主机提供 `libva`、`libva-drm`、`libdrm` 与 GnuTLS（VAAPI 需可用驱动与渲染节点）；`ARM64`/`ARM32` 为纯软件解码构建。
-- **Android**：`arm64-v8a` 与 `x86_64`（API 24+，16 KB 页对齐），以及 `armeabi-v7a` NEON 与 `x86`（API 24+，4 KB 对齐）。Android 原生库已预构建入库，发布流水线不会重新编译；包内排除了非 NEON `armv7a`、`libc++_shared.so`、`avdevice` 与 FFmpegKit 封装库。
+- **Linux**：`x64`、`ARM64`、`x86`、`ARM32`（`armhf`），要求 glibc 2.35 及以上。`x64`/`x86` 另需宿主机提供 `libva`、`libva-drm`、`libdrm` 与 GnuTLS；`ARM64`/`ARM32` 为纯软件解码构建。
+- **Android**：`arm64-v8a` 与 `x86_64`（API 24+，16 KB 页对齐），以及 `armeabi-v7a` NEON 与 `x86`（API 24+，4 KB 对齐）；排除非 NEON `armv7a`、`libc++_shared.so`、`avdevice` 与 FFmpegKit 封装库。
 
-## 正式发布流程
+## 正式发布触发方式（`.github/workflows/publish-nuget.yml`）
 
-同步更新 `CHANGELOG.md` 与 `Directory.Build.props` 中的版本号。获得授权后提交并推送发布改动，再推送对应的 `v<version>` 标签。`publish-nuget.yml` 会通过 NuGet Trusted Publishing 自动认证并上传全部 `.nupkg` 与 `.snupkg` 符号包；请确认流水线成功并在 NuGet.org 核对每个包版本后再宣告完成。
+1. **常规托管版本发布**：同步更新 `Directory.Build.props` 与 `CHANGELOG.md`，提交并推送 `main`，再推送 `v<version>` 标签（例如 `v0.2.2`）——工作流仅打包校验并发布 **12 个托管包 + 12 个符号包**（跳过 LFS 拉取与原生源码下载）。
+2. **原生资产独立发布**：推送 `ffmpeg-v<version>` 标签（例如 `ffmpeg-v9.0.1`）——工作流拉取 Git LFS、准备源码归档，并仅打包校验与发布 **3 个原生 FFmpeg 包**。
+3. **手动触发**：在 GitHub Actions 的 `workflow_dispatch` 中可手动填写 `version` 并选择 `scope`（`managed` / `native` / `all`）。
+
+流水线通过 NuGet Trusted Publishing 自动认证上传；发布完成后请确认 Actions 成功并在 NuGet.org 核对对应包版本。
 
 ## 外部集成测试环境变量
 
