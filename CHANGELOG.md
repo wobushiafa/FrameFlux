@@ -2,6 +2,25 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [0.2.2] - 2026-12-17
+
+### 新增
+
+- **`FrameFlux.Capture` 自定义输出分辨率缩放**：在 Windows（优先通过 Media Foundation Video Processor MFT，不支持时回退至池化 CPU `ResizeBgra32` 盒式平均/双线性缩放）与 Linux（池化 CPU 缩放）上支持请求任意目标 `width`/`height` 尺寸。
+- **`FrameFlux.Capture` Windows USB 物理拓扑发现与寻址**：`MediaCaptureDeviceInfo` 新增向后兼容的 `UsbHubInstanceId` 与 `UsbPortNumber` 属性，Windows 设备按物理 Hub 与端口号稳定排序并在重名时按端口区分；`CaptureSource` 新增 `FromUsbPort(...)` 及 `usbPort` / `usbHub` URI 参数。
+- **`FrameFlux.Capture` Windows 可选用户态 WinUSB UVC 后端**：新增通用 UVC 1.0/1.1/1.5 及 USB 3.0 SuperSpeed 描述符解析、标准 `VS_PROBE`/`VS_COMMIT` 协商、显式带宽与 `AlternateSetting` 约束规划（`backend=winusb`、`alt`、`maxPacketSize`、`maxBandwidthMbps`/`bandwidth`、`allowAltFallback`）、零 GDI+ WIC MJPEG 解码（自动注入 Annex K Huffman 表），以及 I/O 组帧线程与解码/上传线程零拷贝最新帧邮箱解耦。
+- **`FrameFlux.Capture` 独立驱动管理工具 `WindowsWinUsbDeviceBinder`**：提供 `EnumerateUvcUsbDevices`、`BindToWinUsbAsync`、`RestoreNativeDriverAsync`、`RestoreAllManagedDevicesAsync`、`AcquireTemporaryBindingAsync` 及默认关闭的 `AutoManageWinUsbDriver` / `autoBindWinUsb` 开关，具备跨进程命名互斥锁、无损追加/移除 `DeviceInterfaceGUIDs` 与内核级 `DeleteOnClose` 跨进程租约保护。
+- **完善中文文档与示例 NativeAOT 发布支持**：新增全景使用手册 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)，统一全仓库模块与构建文档为简体中文，为 `FrameFlux.Demo.Avalonia.Desktop` 增加条件式 NativeAOT 发布支持。
+
+### 变更
+
+- **托管包与原生 FFmpeg 资产包解耦发版**：改造 `.github/workflows/publish-nuget.yml` 与 `eng/verify-packages.py`（支持 `--mode managed|native|all`），`v*` 标签仅发布 12 个托管包及符号包，原生 FFmpeg 资产包（`FrameFlux.FFmpeg.NativeAssets.*`）维持 `0.2.1` 并在未来通过 `ffmpeg-v*` 标签或手动指定 `scope` 独立发布。
+
+### 修复
+
+- 修复 Windows Media Foundation 采集配置输出媒体类型时丢失显式分辨率、`CaptureFormatSelector` 帧率档位覆盖显式宽高，以及 `CaptureSessionKey` 遗漏采集选项的问题。
+- 修复 Windows D3D11 共享纹理合成与采集池跨设备同步竞态（Avalonia `WindowsD3D11DirectVisualHandler` 仅在全量失效时推进新帧并追踪 KeyedMutex 状态、`WindowsD3D11CompositionTexture` 经私有渲染目标中转 `VideoProcessorBlt` 并在释放锁前 Flush、`WindowsCaptureD3D11TexturePool` 等待 GPU 拷贝完成事件后再归还样本缓冲）。
+
 ## [0.2.1] - 2026-12-08
 
 ### 新增
