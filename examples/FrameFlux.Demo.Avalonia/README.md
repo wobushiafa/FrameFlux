@@ -16,6 +16,7 @@ desktop and Android hosts.
 
 ```powershell
 dotnet run --project examples/FrameFlux.Demo.Avalonia.Desktop
+dotnet publish examples/FrameFlux.Demo.Avalonia.Desktop -c Release -p:EnableNativeAot=true -p:DesktopRuntimeIdentifier=win-x64
 dotnet build examples/FrameFlux.Demo.Avalonia.Android -c Release
 ```
 

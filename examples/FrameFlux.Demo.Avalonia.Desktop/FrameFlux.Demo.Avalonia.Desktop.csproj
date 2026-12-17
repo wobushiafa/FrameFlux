@@ -5,6 +5,8 @@
     <FrameFluxCopyNativeAssets>true</FrameFluxCopyNativeAssets>
     <IsPackable>false</IsPackable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PublishAot Condition="'$(EnableNativeAot)' == 'true'">true</PublishAot>
+    <RuntimeIdentifier Condition="'$(DesktopRuntimeIdentifier)' != ''">$(DesktopRuntimeIdentifier)</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\FrameFlux.Demo.Avalonia\FrameFlux.Demo.Avalonia.csproj" />
