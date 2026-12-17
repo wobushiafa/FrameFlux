@@ -1,38 +1,23 @@
 # FrameFlux.Avalonia.Android
 
-Android hardware video presentation backends for `FrameFlux.Avalonia`.
+面向 `FrameFlux.Avalonia` 的 Android 硬件视频呈现后端。
 
-Call `UseFrameFluxAndroid()` while building the Avalonia application. The
-package registers two MediaCodec presentation paths:
+在 Android 应用构建时调用 `UseFrameFluxAndroid()`（内部自动调用 `FrameFluxAndroidMediaCodec.Register()` 并注册两条 MediaCodec 呈现路径）：
 
-- `GpuComposition` uses SurfaceTexture and `GL_TEXTURE_EXTERNAL_OES`, supports
-  Avalonia overlays, and remains the `Automatic` default.
-- `NativeSurface` sends MediaCodec output directly to a hosted Android
-  `SurfaceView`, avoiding FrameFlux OpenGL composition.
+- **`GpuComposition`（`Automatic` 默认）**：基于 `SurfaceTexture` 与 `GL_TEXTURE_EXTERNAL_OES`，完整支持 Avalonia `Overlay` 浮层与所有 `Stretch` 模式。
+- **`NativeSurface`**：将 MediaCodec 输出直连托管的 Android `SurfaceView`，绕过 FrameFlux OpenGL 合成步骤。
 
 ```csharp
 protected override AppBuilder CustomizeAppBuilder(AppBuilder builder) =>
     base.CustomizeAppBuilder(builder).UseFrameFluxAndroid();
 ```
 
-Select direct native presentation explicitly on the media view:
+如需显式指定 `NativeSurface`：
 
 ```csharp
 Player.PresentationMode = MediaVideoPresentationMode.NativeSurface;
 ```
 
-`NativeSurface` requires a dedicated session and hardware-capable decoding. It
-does not support Avalonia overlay content, opacity, arbitrary transforms, or
-rounded clipping because `SurfaceView` is composed by Android outside the
-Avalonia visual tree. Popup-based controls such as ComboBox drop-downs, menus,
-tooltips, and flyouts can therefore appear behind the video. Use
-`GpuComposition` whenever Avalonia UI must overlap the video. `Fill`,
-`Uniform`, `UniformToFill`, and `None` sizing are
-supported by sizing and clipping the hosted native view.
-
-If the native Surface is destroyed while MediaCodec is active, presentation
-restarts with `GpuComposition`. A subsequent GPU presentation failure falls
-back to `SoftwareBitmap`.
-
-Install `FrameFlux.FFmpeg.NativeAssets.Android` in the final Android app to
-package the supplied FFmpeg shared libraries for each ABI.
+- `NativeSurface` 要求独占会话与支持硬件解码的配置；由于 `SurfaceView` 在 Avalonia 视觉树之外由 Android 系统独立合成，因此不支持 `Overlay` 浮层、透明度、任意变换或圆角裁剪，下拉框/菜单/弹窗等控件可能被视频遮挡。需要 UI 叠加时请使用 `GpuComposition`。
+- 若 MediaCodec 运行期间原生 Surface 被销毁，呈现会自动切换至 `GpuComposition` 重启；若 GPU 呈现再次失败则回退至 `SoftwareBitmap`。
+- 最终 Android 应用需引用 `FrameFlux.FFmpeg.NativeAssets.Android` 以按 ABI 打包 FFmpeg 共享库。

@@ -1,14 +1,7 @@
 # FrameFlux.Abstractions
 
-This package defines stable, platform-neutral media playback contracts. New
-integrations use `IMediaPlayer`, `MediaSource`, `MediaOpenOptions`,
-`MediaCapabilities`, owned CPU frames, snapshots, diagnostics, playback
-states, and the `IMediaVideoOutput` lease-based rendering contract.
+本包定义稳定、平台无关的多媒体播放核心契约，供所有播放引擎与 UI 控件共同遵循，包括 `IMediaPlayer`、`IMediaPlayerFactory`、`MediaSource`、`MediaOpenOptions`、`MediaCapabilities`、托管 CPU 帧（`MediaVideoFrame`）、快照（`MediaSnapshot`）、诊断信息（`MediaDiagnostics`）、播放状态（`MediaPlaybackState`），以及基于租约的视频/音频输出契约（`IMediaVideoOutput`、`IMediaAudioOutput`）。
 
-`IMediaFrameLease` exposes explicit CPU or D3D11 buffer descriptors instead
-of platform fields that are invalid for most frames. An output owns a frame
-only when `TryPresent` returns `true`; the caller releases rejected or failed
-deliveries.
+`IMediaFrameLease` 通过显式的 `TryGetCpuBuffer`、`TryGetD3D11Texture` 与 `TryGetDmaBuf` 描述符暴露帧存储，避免使用在多数帧上无效的平台字段。视频输出仅在 `TryPresent` 返回 `true` 时接管该帧租约的所有权；被拒绝或投递失败的帧由调用方负责释放。
 
-Use this package with a media backend such as `FrameFlux.FFmpeg` and either
-`FrameFlux.Wpf` or `FrameFlux.Avalonia`.
+请将本包与具体播放引擎（`FrameFlux.FFmpeg`、`FrameFlux.WebRtc`、`FrameFlux.Capture`）以及 UI 控件包（`FrameFlux.Wpf`、`FrameFlux.Avalonia`）配合使用；完整使用说明请参阅 [docs/USER_GUIDE.md](../../docs/USER_GUIDE.md)。

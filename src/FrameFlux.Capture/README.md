@@ -1,56 +1,55 @@
 # FrameFlux.Capture
 
-Local USB camera and video/audio capture device backend for FrameFlux (Windows & Linux).
+面向 FrameFlux 的本地 USB 摄像头与音视频采集卡播放引擎（支持 Windows 与 Linux）。
 
-## Features
+## 核心特性
 
-- **Device Discovery & USB Topology**: Enumerates local video capture devices (`MediaCaptureDevices.GetVideoDevices`) with stable hardware identifiers (Windows `SymbolicLink` / WinUSB device path, Linux `/dev/v4l/by-id` / `/dev/v4l/by-path` / `/dev/videoN`), supported `(Width, Height, FrameRate, PixelFormat)` formats, and Windows USB topology metadata (`UsbHubInstanceId`, `UsbPortNumber`) sorted deterministically by physical hub and port.
-- **Flexible Addressing**: Supports `capture://video/<index>`, `capture://video/device?deviceId=...`, and `capture://video/device?usbPort=<N>[&usbHub=...]` URIs via `CaptureSource`.
-- **Custom Output Scaling**: Preserves native stream formats when matched, and scales arbitrary requested `width`/`height` dimensions via Media Foundation Video Processor MFT (on Windows) or pooled CPU `Bgra32` resizing (box-average / bilinear fallback on Windows and Linux).
-- **Windows Native Backend (Default)**: Media Foundation (`IMFSourceReader`) with automatic format selection (`NV12 > H264 > HEVC > MJPEG > YUY2`), D3D11 GPU texture output (`GpuComposition` / `NativeSurface`), CPU `Bgra32` fallback (`SoftwareBitmap`), and paired WASAPI audio loopback.
-- **Windows Optional WinUSB UVC Backend**: Explicit opt-in user-mode UVC 1.0/1.1/1.5 isochronous streaming backend (`CaptureBackendPreference.WinUsbUvc`) for callers that need direct control over USB UVC `AlternateSetting`, isochronous packet size, or bandwidth ceiling.
-- **Linux Native Backend**: Video4Linux2 (`ioctl` + `mmap` + `poll`) with automatic format selection (`NV12 > MJPEG > YUY2 > YUV420P > BGRA32`), runtime-probed `libturbojpeg.so.0` SIMD MJPEG decoding, `VIDIOC_EXPBUF` DMA-BUF zero-copy output for NV12 devices (compatible with `FrameFlux.Avalonia.Linux`), CPU SIMD `Bgra32` fallback, and paired ALSA (`libasound.so.2`) audio loopback matched via `sysfs` USB topology / `VID:PID`.
-- **Session Sharing & Recovery**: Supports shared capture sessions (`MediaSessionSharingMode.Shared`) and USB hot-unplug/replug recovery (`MediaReconnectOptions`).
+- **设备发现与 USB 拓扑**：通过 `MediaCaptureDevices.GetVideoDevices` 枚举本地视频采集设备，提供稳定硬件标识（Windows `SymbolicLink` / WinUSB 设备路径、Linux `/dev/v4l/by-id` / `/dev/v4l/by-path` / `/dev/videoN`）、支持的 `(Width, Height, FrameRate, PixelFormat)` 格式列表，以及 Windows USB 拓扑元数据（`UsbHubInstanceId`、`UsbPortNumber`），并按物理 Hub 与端口号稳定排序。
+- **灵活寻址方式**：通过 `CaptureSource` 支持 `capture://video/<index>`、`capture://video/device?deviceId=...` 以及按物理端口定位的 `capture://video/device?usbPort=<N>[&usbHub=...]`。
+- **自定义输出分辨率缩放**：命中原生格式时直接保持原生流；请求任意自定义 `width`/`height` 时，在 Windows 上优先通过 Media Foundation Video Processor MFT（XVP）或池化 CPU `ResizeBgra32`（盒式平均 / 双线性），在 Linux 上通过池化 CPU 缩放精确输出目标尺寸。
+- **Windows 原生后端（默认）**：Media Foundation（`IMFSourceReader`），自动优选格式（`NV12 > H264 > HEVC > MJPEG > YUY2`），支持 D3D11 GPU 纹理直出（`GpuComposition` / `NativeSurface`）、CPU `Bgra32` 回退（`SoftwareBitmap`）与配对 WASAPI 音频采集。
+- **Windows 可选用户态 WinUSB UVC 后端**：显式可选的 UVC 1.0/1.1/1.5 等时传输后端（`CaptureBackendPreference.WinUsbUvc`），供需要直接控制 USB UVC `AlternateSetting`、单微帧包大小或带宽上限的调用方使用。
+- **Linux 原生后端**：Video4Linux2（`ioctl` + `mmap` + `poll`），自动优选格式（`NV12 > MJPEG > YUY2 > YUV420P > BGRA32`），运行时探测 `libturbojpeg.so.0` SIMD 解码 MJPEG，支持 NV12 设备通过 `VIDIOC_EXPBUF` 零拷贝导出 DMA-BUF（适配 `FrameFlux.Avalonia.Linux`）、CPU SIMD `Bgra32` 回退，以及按 `sysfs` USB 拓扑 / `VID:PID` 配对的 ALSA（`libasound.so.2`）音频采集。
+- **同源共享、路由与热拔插恢复**：支持多视图共享同一物理采集会话（`MediaSessionSharingMode.Shared`）、USB 热拔插指数退避重连（`MediaReconnectOptions`），并提供通用多后端路由器 `RoutingMediaPlayerFactory`。
 
-## Capture URI Reference
+## `capture://` URI 参考
 
-Base targets:
+基础目标形式：
 
-- `capture://video/0` — Opens the device at index `0` in `MediaCaptureDevices.GetVideoDevices()`.
-- `capture://video/device?deviceId=<escaped-id>` — Opens a specific device by symbolic link, WinUSB path, PnP instance ID, or Linux device path.
-- `capture://video/device?usbPort=<1..255>[&usbHub=<hub-instance-id>]` — Opens a Windows USB camera by physical hub port number (useful when identical devices lack distinct serial numbers).
+- `capture://video/0` — 打开 `MediaCaptureDevices.GetVideoDevices()` 中索引为 `0` 的设备。
+- `capture://video/device?deviceId=<转义后的设备ID>` — 按符号链接、WinUSB 路径、PnP 实例 ID 或 Linux 设备路径打开指定设备。
+- `capture://video/device?usbPort=<1..255>[&usbHub=<Hub实例ID>]` — 在 Windows 上按物理 USB Hub 端口号打开摄像头（适合同型号无唯一序列号的设备区分）。
 
-Supported query parameters:
+支持的查询参数：
 
-| Parameter | Values / Type | Description |
+| 参数 | 取值 / 类型 | 说明 |
 | --- | --- | --- |
-| `width`, `height` | Positive integer | Desired output dimensions (scaled if the device does not natively expose the exact size). |
-| `fps` | Positive number | Preferred capture frame rate. |
-| `format` | `nv12`, `yuy2`, `mjpeg`, `h264`, `hevc`, `yuv420p`, `bgra32` | Preferred native capture pixel format. |
-| `audio` | `auto`, `none`, `default` | Audio pairing mode (`auto` = paired device, `none` = disabled, `default` = system input). |
-| `audioDeviceId` | String | Explicit audio capture endpoint identifier. |
-| `backend` | `auto`, `native`, `winusb` | Capture backend preference (`auto` follows the device's bound driver; `native` forces OS stack; `winusb` forces Windows user-mode WinUSB UVC). |
-| `alt` | `1..255` | Windows WinUSB UVC only: explicit USB VideoStreaming `bAlternateSetting`. |
-| `maxPacketSize` | Positive integer | Windows WinUSB UVC only: upper bound in bytes per microframe / service interval when selecting an isochronous `AlternateSetting`. |
-| `maxBandwidthMbps` / `bandwidth` | Positive number | Windows WinUSB UVC only: upper bound in Mbps when selecting an isochronous `AlternateSetting`. |
-| `allowAltFallback` | `true` / `false` | Windows WinUSB UVC only: retry lower bandwidth tiers if the USB host controller rejects the selected tier (`false` by default). |
-| `autoBindWinUsb` / `autoManageWinUsb` | `true` / `false` | Windows WinUSB UVC only: automatically bind the target camera to `winusb.sys` via a cross-process lease on open and restore `usbvideo.sys` when the last lease and handle close. Requires Administrator privileges; `false` by default. |
+| `width`、`height` | 正整数 | 目标输出宽高（设备无精确原生分辨率时自动缩放输出）。 |
+| `fps` | 正数 | 期望采集帧率。 |
+| `format` | `nv12`、`yuy2`、`mjpeg`、`h264`、`hevc`、`yuv420p`、`bgra32` | 期望原生像素格式。 |
+| `audio` | `auto`、`none`、`default` | 音频配对模式（`auto` = 自动配对设备音频、`none` = 关闭、`default` = 系统默认输入）。 |
+| `audioDeviceId` | 字符串 | 显式指定音频采集端点 ID。 |
+| `backend` | `auto`、`native`、`winusb` | 采集后端偏好（`auto` 按设备当前驱动自动匹配、`native` 强制系统原生栈、`winusb` 强制 Windows 用户态 WinUSB UVC）。 |
+| `alt` | `1..255` | 仅 Windows WinUSB UVC：显式指定 USB VideoStreaming `bAlternateSetting`。 |
+| `maxPacketSize` | 正整数 | 仅 Windows WinUSB UVC：选择等时 `AlternateSetting` 时的单微帧/服务间隔字节数上限。 |
+| `maxBandwidthMbps` / `bandwidth` | 正数 | 仅 Windows WinUSB UVC：选择等时 `AlternateSetting` 时的带宽上限（Mbps）。 |
+| `allowAltFallback` | `true` / `false` | 仅 Windows WinUSB UVC：若 USB 主机控制器因带宽不足拒绝所选档位，是否自动尝试更低档位（默认 `false`）。 |
+| `autoBindWinUsb` / `autoManageWinUsb` | `true` / `false` | 仅 Windows WinUSB UVC：打开时自动通过跨进程租约绑定 `winusb.sys`，最后一个租约与句柄关闭后恢复 `usbvideo.sys`。切换驱动需要管理员权限，默认 `false`。 |
 
-## Windows Optional WinUSB UVC Mode
+## Windows 可选 WinUSB UVC 模式说明
 
-By default, Windows capture uses the native OS camera stack (`usbvideo.sys` / Media Foundation). The user-mode WinUSB UVC backend is strictly opt-in and designed for advanced callers who explicitly choose to control UVC isochronous bandwidth allocation:
+Windows 默认始终走系统原生相机驱动（`usbvideo.sys` / Media Foundation）。用户态 WinUSB UVC 后端严格为显式可选能力，面向需要自主控制 UVC 等时传输带宽分配的高级场景：
 
-- **Standard Negotiation by Default**: When `CaptureBackendPreference.WinUsbUvc` is selected without explicit `alt`, `maxPacketSize`, or `maxBandwidthMbps` overrides, the backend follows the device's standard UVC `VS_PROBE` `dwMaxPayloadTransferSize`.
-- **Decoupled Pipeline**: USB isochronous reads (`WinUsb_ReadIsochPipe`) and UVC frame assembly run on a dedicated I/O thread that hands completed frames through a non-blocking, zero-copy latest-frame mailbox (drop-oldest) to an independent decode/resize/GPU-upload thread using WIC (for MJPEG, with automatic Annex K Huffman table injection) and FrameFlux's D3D11/CPU pipeline.
-- **Driver Exclusivity & Responsibilities**:
-  - While a camera interface is bound to `winusb.sys`, Windows applications using Media Foundation, DirectShow, OpenCV, or the built-in Camera app cannot access that interface simultaneously.
-  - `winusb.sys` allows only one active handle per interface at a time.
-  - Driver switching is decoupled into `WindowsWinUsbDeviceBinder` (`EnumerateUvcUsbDevices`, `BindToWinUsbAsync`, `RestoreNativeDriverAsync`, `RestoreAllManagedDevicesAsync`, `AcquireTemporaryBindingAsync`) so normal applications can run without Administrator privileges once a device is bound (via an elevated helper, custom INF, or Zadig).
-  - `WindowsWinUsbDeviceBinder` serializes driver changes across processes via a named mutex, non-destructively appends/removes only FrameFlux's interface GUID in `DeviceInterfaceGUIDs`, and uses OS-kernel-backed `DeleteOnClose` cross-process leases so closing one process will not uninstall WinUSB while another process still holds a lease or active stream on the same device.
+- **默认遵循标准 UVC 协商**：未显式传入 `alt`、`maxPacketSize` 或 `maxBandwidthMbps` 时，严格按设备 `VS_PROBE` 返回的 `dwMaxPayloadTransferSize` 选档，不做隐式限流。
+- **采集与解码渲染解耦**：USB 等时读取（`WinUsb_ReadIsochPipe`）与 UVC 组帧运行在独立 I/O 线程，通过非阻塞、零拷贝最新帧邮箱（drop-oldest）交给独立解码/缩放/GPU 上传线程（WIC 无 GDI+ 解码 MJPEG 并自动补齐 Annex K Huffman 表），避免渲染或业务回调阻塞 USB 等时传输。
+- **驱动独占与管理职责**：
+  - 设备绑定至 `winusb.sys` 期间，Media Foundation、DirectShow、OpenCV 与 Windows 相机无法同时访问该摄像头接口，且 `winusb.sys` 每接口仅允许单句柄打开。
+  - 驱动切换能力收口在独立的 `WindowsWinUsbDeviceBinder`（`EnumerateUvcUsbDevices`、`BindToWinUsbAsync`、`RestoreNativeDriverAsync`、`RestoreAllManagedDevicesAsync`、`AcquireTemporaryBindingAsync`），预绑定后业务主进程可以普通权限运行。
+  - `WindowsWinUsbDeviceBinder` 通过跨进程命名互斥锁串行化驱动切换，无损追加/移除 FrameFlux 专属 `DeviceInterfaceGUIDs`，并使用基于内核 `DeleteOnClose` 文件句柄的跨进程租约，防止一个进程退出时误卸载其他活跃进程正在使用的 WinUSB 驱动。
 
-### Usage Examples
+## 使用示例
 
-Standard capture (native OS driver):
+标准采集（默认系统原生驱动）：
 
 ```csharp
 using FrameFlux;
@@ -64,7 +63,7 @@ await player.OpenAsync(source);
 await player.PlayAsync();
 ```
 
-Explicit Windows WinUSB UVC mode with pre-bound device (no elevation needed in the playback process):
+显式 Windows WinUSB UVC 模式（设备已预绑定，拉流进程无需管理员权限）：
 
 ```csharp
 var source = MediaSource.Parse(
@@ -75,14 +74,14 @@ await player.OpenAsync(source);
 await player.PlayAsync();
 ```
 
-Explicit elevated driver lifecycle management (separate helper or opt-in scope):
+显式提权驱动管理（独立工具或按需作用域）：
 
 ```csharp
 var usbCams = WindowsWinUsbDeviceBinder.EnumerateUvcUsbDevices();
 await using var scope = await WindowsWinUsbDeviceBinder.AcquireTemporaryBindingAsync(
     [usbCams[0].DeviceInstanceId]);
 
-// Or enable per-player opt-in management inside an elevated process:
+// 或在管理员权限进程中显式启用播放器自动管理驱动生命周期：
 var options = new CapturePlayerOptions
 {
     BackendPreference = CaptureBackendPreference.WinUsbUvc,
@@ -90,3 +89,5 @@ var options = new CapturePlayerOptions
     AutoManageWinUsbDriver = true
 };
 ```
+
+完整文档请参阅 [docs/USER_GUIDE.md](../../docs/USER_GUIDE.md)。

@@ -1,47 +1,28 @@
 # FrameFlux.WebRtc
 
-WebRTC real-time media engine for FrameFlux using SIPSorcery.
+基于 SIPSorcery 实现的 FrameFlux 实时 WebRTC 媒体播放引擎。
 
-## Features
+## 核心特性
 
-- Implements `IMediaPlayer` and `IMediaPlayerFactory` for WebRTC live video streaming.
-- Supports WHEP (`http://.../whep`, `https://.../whep`), WHIP, `webrtc://` URLs, and direct SDP/ICE configurations.
-- go2rtc WebSocket signaling supports passive ICE TCP candidates on desktop and Android, in addition to UDP. TCP packets use RFC 4571 framing and retain ICE authentication, DTLS and SRTP encryption.
-- Video decoding runs on a bounded worker queue so slow decoders do not block network reception. Packet loss or decoder input loss triggers recovery at a fresh key frame to avoid corrupted reference frames.
-- Unmanaged frame memory pool with reusable `IMediaFrameLease`.
-- Seamless presentation to existing Avalonia and WPF `MediaView` components via `_videoOutput.TryPresent(frameLease)`.
+- 实现统一的 `IMediaPlayer` 与 `IMediaPlayerFactory` 契约，可无缝接入 WPF / Avalonia `MediaView`（或通过 `RoutingMediaPlayerFactory` 与其他引擎混用）。
+- 支持 WHEP（`http(s)://.../whep`）、WHIP、`webrtc://`、go2rtc WebSocket 信令、Direct SDP 与 JSON 端点配置。
+- go2rtc WebSocket 信令在桌面端与 Android 上均同时支持 UDP 与被动 ICE TCP 候选（基于 RFC 4571 封装，保留完整的 ICE 认证、DTLS 与 SRTP 加密）。
+- 视频解码运行在有界后台工作队列中，慢解码不会阻塞网络接收；遇到丢包或解码输入丢弃时通过 RTCP NACK / PLI 触发新关键帧恢复，避免花屏。
+- 内置非托管帧内存池（`WebRtcFrameBufferPool`）与可复用 `IMediaFrameLease`。
 
-## Audio and video backends
+## 音视频解码与输出后端
 
-WebRTC audio currently decodes G.711 PCMA and PCMU. The default output is
-`waveOut` on Windows, ALSA on Linux, and `AudioTrack` on Android. Supply a
-custom `IWebRtcAudioOutput` through `WebRtcPlayerOptions.AudioOutput` when the
-application needs another device or audio codec pipeline.
+- **音频**：当前内置零分配 `G711Decoder`（支持 PCMA 与 PCMU）。默认输出分别为 Windows `waveOut`、Linux `ALSA` 与 Android `AudioTrack`；如需自定义音频设备或管线，可通过 `WebRtcPlayerOptions.AudioOutput` 注入自定义 `IWebRtcAudioOutput`（或使用 `NullWebRtcAudioOutput.Instance`）。
+- **Android 视频**：H.264 与 H.265 优先通过 Android `MediaCodec` 直出至 `IAndroidVideoSurfaceOutput`（硬件不可用时在 `HardwarePreferred` 下自动回退软件或 FFmpeg）；VP8、VP9、AV1 与 JPEG 使用 FFmpeg 或自定义 `IWebRtcVideoDecoder`。
+- **桌面端视频**：H.264、H.265、VP8、VP9、AV1 与 JPEG 通过 `FfmpegWebRtcVideoDecoder`（需可加载的原生 FFmpeg 库，Windows 支持 D3D11VA 直出 `D3D11Texture`）或自定义 `IWebRtcVideoDecoder` 解码。
+- 支持目标框架：`net8.0`、`netstandard2.1` 与 `net10.0-android`（API 24+）。
 
-On Android, H.264 and H.265 use MediaCodec with the Avalonia Android Surface
-outputs. The default decoder prefers a hardware codec and reports whether the
-selected codec is actually hardware accelerated. `HardwareRequired` requires
-a Surface output and a hardware codec; `HardwarePreferred` falls back to the
-Android software codec or FFmpeg when needed. VP8, VP9, AV1, and JPEG use
-FFmpeg or a custom `IWebRtcVideoDecoder`.
+## 解码队列限流参数
 
-On desktop, H.264, H.265, VP8, VP9, AV1, and JPEG require loadable native
-FFmpeg libraries or a custom decoder. Opening a stream fails when neither is
-available.
+`WebRtcPlayerOptions` 中的 `MaxPendingVideoFrames`（默认 `64`）、`MaxPendingVideoBytes`（默认 `16 MiB`）与 `MaxPendingVideoAge`（默认 `2 s`）用于约束待解码压缩帧队列上限，既允许吸收短时 TCP 突发包而不轻易破坏参考帧链，又不会引入固定播放延迟；对极端低延迟场景可适当调小这些上限（代价是慢解码时更频繁触发关键帧恢复）。
 
-The package targets `net8.0` for desktop applications and `net10.0-android`
-for Android applications.
+## 测试说明
 
-`WebRtcPlayerOptions.MaxPendingVideoFrames` (64), `MaxPendingVideoBytes`
-(16 MiB), and `MaxPendingVideoAge` (2 seconds) bound the compressed decode
-queue. They allow short TCP bursts to drain without discarding the reference
-chain; they do not add a fixed playback delay. Use lower limits for strict
-latency requirements, accepting more key-frame recovery on slow decoders.
+默认测试运行会跳过依赖远端环境的 4 项 go2rtc 集成测试；如需运行，可设置环境变量 `FRAMEFLUX_GO2RTC_URL` 指向可访问的含音视频 `stream.html?src=...` 地址。Windows D3D11 测试需要硬件解码环境，FFmpeg 解码器测试需要测试运行目录具备可加载的原生 FFmpeg 库。
 
-## Tests
-
-The four go2rtc tests are skipped in the default test run. Set
-`FRAMEFLUX_GO2RTC_URL` to a reachable `stream.html?src=...` endpoint with
-video and audio to run them. The D3D11 test requires Windows hardware decode.
-The decoder tests run when native FFmpeg libraries are available in the test
-runtime directory.
+完整配置与示例请参阅 [docs/USER_GUIDE.md](../../docs/USER_GUIDE.md)。

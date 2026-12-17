@@ -1,7 +1,6 @@
 # FrameFlux.Avalonia.Windows
 
-This package adds Windows D3D11 presentation to
-`FrameFlux.Avalonia.MediaView`. Register it while configuring Avalonia:
+为 `FrameFlux.Avalonia.MediaView` 提供 Windows D3D11 硬件视频呈现后端。在构建 Avalonia 应用时注册即可生效：
 
 ```csharp
 AppBuilder.Configure<App>()
@@ -9,35 +8,17 @@ AppBuilder.Configure<App>()
     .UseFrameFluxWindows();
 ```
 
-`NativeSurface` uses a child HWND and D3D11 swap chain for minimum latency.
-`GpuComposition` draws a shared D3D11 texture through Avalonia's compositor
-and supports Avalonia overlays. Both paths automatically fall back to the core
-software output after repeated presentation failures.
+- **`NativeSurface`**：使用子 HWND 与 D3D11/DXGI SwapChain，提供最低延迟。
+- **`GpuComposition`**：通过 Avalonia 合成器绘制共享 D3D11 纹理，完整支持 `Overlay` 浮层。两条路径在连续呈现失败后均会自动回退至软件位图输出。
 
-## Direct GPU Drawing
+## Direct GPU Drawing（直接 GPU 绘制）
 
-On supported ANGLE/EGL contexts, the default path draws the shared texture
-directly from the compositor thread. It avoids Avalonia's per-update snapshot
-texture allocation and copy. To use the original GPU snapshot path instead,
-set this switch before creating the application:
+在支持的 ANGLE/EGL 上下文中，默认直接在合成器线程绘制共享纹理，免去 Avalonia 每帧更新的快照纹理分配与拷贝。如需切回原有 GPU 快照合成路径，可在创建应用前设置以下开关：
 
 ```csharp
 AppContext.SetSwitch("FrameFlux.Windows.DirectGpuDrawing", false);
 ```
 
-The presentation mode remains `GpuComposition`. Source resolution, D3D11 video
-conversion and the default linear sampling are unchanged. Unsupported contexts
-or import failures fall back to the existing GPU snapshot output, without using
-a native child window.
+切换后呈现模式仍为 `GpuComposition`，源分辨率、D3D11 色彩转换与默认线性采样保持不变；遇到不支持的上下文或导入失败时亦会自动回退至快照合成路径，不退回子窗口。
 
-The frame pump retains at most two pending decoder leases to absorb arrival
-jitter. When a backlog is older than 50 ms, it selects the newest pending frame
-instead of accumulating latency. It stops polling after a short idle period.
-Resource release is serialized with incoming frames; GPU cleanup runs on the
-compositor thread.
-
-Local verification covers 30/60 fps playback, a live 1440p HEVC stream, overlays,
-pause/resume, resize, stop/restart, resource recreation and snapshot fallback.
-Multi-adapter hot switching and physical device removal have not been validated.
-Snapshot submission counts and direct draw counts are different pipeline stages
-and must not be treated as measured scanout FPS.
+帧泵最多保留 2 个待处理解码帧租约以吸收到达抖动；当积压超过 `50 ms` 时优先选取最新帧而非累积延迟，短暂空闲后自动停止轮询。资源释放与入帧串行化，GPU 清理在合成器线程执行。

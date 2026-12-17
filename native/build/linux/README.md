@@ -1,12 +1,8 @@
-# Linux x64 FFmpeg 9.0.1
+# Linux x64 FFmpeg 9.0.1 构建说明
 
-This build uses Ubuntu 22.04 so the Linux x64 libraries require at most glibc
-2.35, matching the existing ARM64 package baseline. It enables VAAPI, libdrm
-and GnuTLS for hardware decoding, DRM PRIME export and HTTPS input. The six
-libraries are LGPL-3.0-or-later; GPL and nonfree components are not enabled.
+本构建基于 Ubuntu 22.04，确保产物最高仅依赖 **glibc 2.35**（与 ARM64 产物基线一致），并启用了 VAAPI、libdrm 与 GnuTLS 以支持硬件解码、DRM PRIME 导出与 HTTPS 输入。6 个共享库均采用 **LGPL-3.0-or-later** 许可，未启用 GPL 或 nonfree 组件。
 
-The source revision and archive checksum match the Windows build. From the
-repository root, with Docker available:
+源码提交与校验和与 Windows 构建一致。在具备 Docker 环境的仓库根目录执行：
 
 ```sh
 docker build -t frameflux-ffmpeg9-linux-x64 native/build/linux
@@ -15,12 +11,6 @@ docker run --rm -v "$(pwd)/.verify/linux-ffmpeg9/output:/export" \
   frameflux-ffmpeg9-linux-x64 sh -c 'cp -a /out/. /export/'
 ```
 
-An optional cached `ffmpeg-source.tar.gz` can be supplied alongside a copy of
-the Dockerfile in a temporary build context; its SHA-256 is checked before use.
-Copy the six versioned SONAME files from `output/lib`, dereferencing symlinks,
-to `native/artifacts/runtimes/linux-x64/native` after validation.
+可选在临时构建上下文中将缓存的 `ffmpeg-source.tar.gz` 与 Dockerfile 放在一起（构建前会自动校验 SHA-256）。校验完成后，将 `output/lib` 中 6 个带主版本号的 SONAME 文件（解引用符号链接）复制到 `native/artifacts/runtimes/linux-x64/native`。
 
-Target machines need glibc 2.35 or newer, libva 2.14 or newer, libva-drm,
-libdrm and GnuTLS 3.7.3 or newer. VAAPI additionally requires a driver and an
-accessible DRM render node. The ARM64 libraries remain a software-decoding
-build, with the configuration recorded in `FFMPEG-SOURCE.txt`.
+目标运行主机需要 glibc >= 2.35、`libva` >= 2.14、`libva-drm`、`libdrm`、GnuTLS >= 3.7.3，使用 VAAPI 时另需对应驱动与 `/dev/dri` 渲染节点访问权限。

@@ -1,31 +1,20 @@
-# FrameFlux Avalonia demo
+# FrameFlux Avalonia 示例
 
-This cross-platform demo hosts the protocol-neutral `FrameFlux.Avalonia.MediaView`
-control directly. On desktop, enter an RTSP/RTSPS or HLS (`.m3u8`) address, a
-WHEP/WebRTC URL, or use **Open file** to select a local video. Choose
-**Media (FFmpeg)** or **WebRTC** in **Player** for an HTTP URL whose type is
-unclear. **Auto** recognizes
-explicit WebRTC schemes and endpoints, and common media file extensions; it asks
-for a player when neither applies. Android exposes the same backend choices;
-WebRTC video uses FFmpeg software decoding and G.711 audio uses AudioTrack.
-Android document-provider selections are copied to temporary local storage
-before playback and continue to use the FFmpeg backend.
+本跨平台示例直接承载协议中立的 `FrameFlux.Avalonia.MediaView` 控件，共享 `App.axaml` 与 `Views/MainView.axaml` 界面，并分别由桌面端（Windows / Linux）与 Android 宿主项目复用。
 
-The UI is defined in `App.axaml` and `Views/MainView.axaml`, then reused by the
-desktop and Android hosts.
+在桌面端可输入 RTSP/RTSPS、HLS（`.m3u8`）、HTTP/HTTPS、WHEP/WebRTC 或 `capture://` 地址，也可通过 **Open file** 打开本地文件，并在 **Player** 下拉框选择 **Auto**、**Media (FFmpeg)**、**WebRTC** 或 **USB Capture**。Android 端提供相同的媒体与 WebRTC 后端选择（通过文档选择器选取的文件会复制到应用临时目录后使用 FFmpeg 播放）。
 
 ```powershell
+# 运行桌面端示例（Windows / Linux）
 dotnet run --project examples/FrameFlux.Demo.Avalonia.Desktop
+
+# 发布 Windows x64 NativeAOT 桌面端示例
 dotnet publish examples/FrameFlux.Demo.Avalonia.Desktop -c Release -p:EnableNativeAot=true -p:DesktopRuntimeIdentifier=win-x64
+
+# 构建 Android 示例
 dotnet build examples/FrameFlux.Demo.Avalonia.Android -c Release
 ```
 
-On Windows, the desktop host registers `FrameFlux.Avalonia.Windows` and exposes
-`SoftwareBitmap`, `GpuComposition`, and `NativeSurface` rendering. D3D11VA
-decoded textures are presented through D3D11 and DXGI without CPU readback.
-On Linux, the host
-registers `FrameFlux.Avalonia.Linux`, uses VAAPI when available, and renders
-through an Avalonia OpenGL texture. Android uses the same public control API
-while registering `FrameFlux.Avalonia.Android`; FFmpeg-demuxed H.264/HEVC is
-decoded by MediaCodec and presented through a SurfaceTexture external OES
-texture without CPU readback or a desktop graphics dependency.
+- **Windows**：注册 `FrameFlux.Avalonia.Windows`，支持 `SoftwareBitmap`、`GpuComposition` 与 `NativeSurface`，D3D11VA 解码纹理直接经由 D3D11/DXGI 呈现，无需 CPU 回读。
+- **Linux**：注册 `FrameFlux.Avalonia.Linux`，支持 VAAPI 硬解并通过 Avalonia OpenGL / EGLImage 纹理呈现。
+- **Android**：注册 `FrameFlux.Avalonia.Android`，通过 MediaCodec 与 `SurfaceTexture` 外部 OES 纹理实现零 CPU 回读渲染。

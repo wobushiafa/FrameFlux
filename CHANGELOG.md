@@ -1,113 +1,107 @@
-# Changelog
+# 变更日志（Changelog）
 
-All notable changes to FrameFlux are documented in this file.
+本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
 ## [0.2.1] - 2026-12-08
 
-### Added
+### 新增
 
-- Expanded FFmpeg 9.0.1 (LGPL-3.0-or-later) native asset packages from 5 RIDs to 11 RIDs across Windows, Linux, and Android:
-  - **Android** (`FrameFlux.FFmpeg.NativeAssets.Android`): Added 32-bit `android-arm` (`armeabi-v7a` NEON) and `android-x86` (`x86`) libraries built with FFmpegKitNext 9.0.0 and Android NDK 27.3.13750724 (API 24), replacing legacy FFmpeg 6 assets and excluding `libc++_shared.so` and FFmpegKit wrapper libraries.
-  - **Windows** (`FrameFlux.FFmpeg.NativeAssets.Windows`): Added `win-x86` (MinGW-w64 i686 GCC) and `win-arm64` (`llvm-mingw` UCRT Clang) DLLs with D3D11VA/DXVA2 hardware decoding, Schannel TLS, and statically linked runtimes with zero external runtime DLL dependencies.
-  - **Linux** (`FrameFlux.FFmpeg.NativeAssets.Linux`): Added `linux-x86` (Ubuntu 22.04 multilib with VAAPI/libdrm/GnuTLS) and `linux-arm` (`armhf` software-decoding build with runtime VFP/NEON/Thumb detection), both on a glibc 2.35 baseline.
-- Added Linux V4L2 and ALSA local USB video/audio capture support in `FrameFlux.Capture`, including DMA-BUF zero-copy export, optional `libturbojpeg.so.0` MJPEG SIMD decoding, and sysfs USB audio/video pairing.
-- Added OpenGL ES 3.0 CPU BGRA32 texture upload support to Linux `NativeSurface` rendering (`LinuxNativeSurfaceMediaOutput` / `LinuxX11EglPresenter`).
+- 将 FFmpeg 9.0.1（LGPL-3.0-or-later）原生资产包从 5 个 RID 扩展至覆盖 Windows、Linux 与 Android 的 **11 个 RID**：
+  - **Android**（`FrameFlux.FFmpeg.NativeAssets.Android`）：新增 32 位 `android-arm`（`armeabi-v7a` NEON）与 `android-x86`（`x86`），基于 FFmpegKitNext 9.0.0 与 Android NDK 27.3.13750724（API 24）构建，替换旧版 FFmpeg 6 资产并排除 `libc++_shared.so` 与 FFmpegKit 封装库。
+  - **Windows**（`FrameFlux.FFmpeg.NativeAssets.Windows`）：新增 `win-x86`（MinGW-w64 i686 GCC）与 `win-arm64`（`llvm-mingw` UCRT Clang）DLL，启用 D3D11VA/DXVA2 硬件解码、Schannel TLS，静态链接运行时，零外部运行库依赖。
+  - **Linux**（`FrameFlux.FFmpeg.NativeAssets.Linux`）：新增 `linux-x86`（Ubuntu 22.04 multilib，含 VAAPI/libdrm/GnuTLS）与 `linux-arm`（`armhf` 软件解码构建，支持运行时 VFP/NEON/Thumb 检测），均基于 glibc 2.35 基线。
+- 为 `FrameFlux.Capture` 新增 Linux V4L2 与 ALSA 本地 USB 音视频采集支持，包括 DMA-BUF 零拷贝导出、可选 `libturbojpeg.so.0` MJPEG SIMD 解码以及基于 `sysfs` 的 USB 音视频配对。
+- 为 Linux `NativeSurface` 渲染（`LinuxNativeSurfaceMediaOutput` / `LinuxX11EglPresenter`）新增 OpenGL ES 3.0 CPU BGRA32 纹理上传支持。
 
-### Changed
+### 变更
 
-- Added explicit `Abi` metadata (`arm64-v8a`, `x86_64`, `armeabi-v7a`, `x86`) to `FrameFlux.FFmpeg.NativeAssets.Android.targets` so .NET Android builds strictly filter native libraries to the targeted `RuntimeIdentifier`/`RuntimeIdentifiers`.
-- Updated `eng/verify-packages.py`, `THIRD-PARTY-NOTICES.md`, `native/licenses/FFMPEG-SOURCE.txt`, and platform build recipes/records (`native/build/*`) to cover and validate all 11 native RIDs and `LLVM-MINGW-LICENSE.txt`.
+- 在 `FrameFlux.FFmpeg.NativeAssets.Android.targets` 中增加显式 `Abi` 元数据（`arm64-v8a`、`x86_64`、`armeabi-v7a`、`x86`），确保 .NET Android 构建严格按目标 `RuntimeIdentifier`/`RuntimeIdentifiers` 过滤原生库。
+- 更新 `eng/verify-packages.py`、`THIRD-PARTY-NOTICES.md`、`native/licenses/FFMPEG-SOURCE.txt` 与平台构建配方记录（`native/build/*`），全面覆盖并校验全部 11 个原生 RID 与 `LLVM-MINGW-LICENSE.txt`。
 
 ## [0.2.0] - 2026-11-25
 
-### Added
+### 新增
 
-- New `FrameFlux.Capture` managed NuGet package for local USB cameras and capture devices (Windows Media Foundation + WASAPI), featuring device enumeration, format scoring and negotiation, shared capture session pooling, exponential-backoff reconnect on hot-unplug, VID/PID paired audio loopback, `IMFDXGIDeviceManager` GPU texture copy, D3D11 NV12 texture upload, and WPF/Avalonia demo integration.
+- 新增托管 NuGet 包 `FrameFlux.Capture`，用于本地 USB 摄像头与采集卡（Windows Media Foundation + WASAPI），支持设备枚举、格式评分协商、同源采集会话池、热拔插指数退避重连、VID/PID 配对音频、`IMFDXGIDeviceManager` GPU 纹理拷贝、D3D11 NV12 纹理上传，以及 WPF/Avalonia 示例集成。
 
-### Changed
+### 变更
 
-- End-to-end performance optimization across capture, decoding, audio output, and multi-platform rendering:
-  - **Capture**: Added SIMD pixel conversion (`CapturePixelConverter`), zero-closure frame leases (`CaptureMediaFrameLease`), `readonly record struct` frame delivery, lock-free Copy-on-Write subscriber/event snapshots, and 64-byte aligned buffer pooling with dynamic 2-frame retention.
-  - **FFmpeg**: Enabled multithreaded software video decoding, skipped redundant `forceOpaqueAlpha` scans for opaque YUV sources, allocated `extra_hw_frames` only when preserving hardware frames, eliminated per-frame `SafeHandle` wrapping in `FfmpegDecoder`, converted `FrameLayout` to `readonly record struct`, refactored `NetworkPacketPrefetchBuffer` to pooled native packets, introduced high-resolution `WaitableTimer` waits (`HighResolutionWait`), optimized Windows/Linux/Android audio buffer reuse, and introduced zero-allocation/pooled shared session fan-out (`MediaFrameDelivery`, `ReferenceCountedMediaFrameLease`, `SharedMediaSessionPool`).
-  - **WebRTC**: Added AVX2/SSSE3 SIMD pixel conversion (`WebRtcPixelConverter`), multithreaded FFmpeg software decoding with static release delegates, Android MediaCodec hardware codec caching and `DirectByteBuffer` input writes, improved RTP loss/keyframe recovery and consecutive GPU failure fallback threshold, and pooled ALSA audio buffers.
-  - **Rendering & UI**: Cached `ID3D11VideoProcessorInputView` and enabled fast `ResizeBuffers` in `WindowsD3D11Presenter`, added reference-counted cleanup for `WindowsD3D11DeviceSynchronizer.DeviceLocks`, switched `WindowsD3D11DirectVisualHandler` to frame-driven on-demand invalidation, added shared `SharedD3D9DevicePool` and reduced GPU flushes in WPF `D3D11ImageMediaOutput`, hardened cross-D3D11/D3D9Ex/MIL composition synchronization, cached OpenGL/EGL/DMA-BUF and Android SurfaceTexture/NativeSurface state and vertices, and cached `RenderScaling` via `TopLevel.ScalingChanged`.
-- Updated NuGet release packaging and validation (`publish-nuget.yml`, `eng/pack-managed.ps1`, `eng/verify-packages.py`) to publish 12 managed packages (adding `FrameFlux.Capture`) and 3 native FFmpeg packages.
+- 全面优化采集、解码、音频输出与多平台渲染的端到端性能：
+  - **Capture**：新增 SIMD 像素转换（`CapturePixelConverter`）、零闭包帧租约（`CaptureMediaFrameLease`）、`readonly record struct` 帧投递、无锁 Copy-on-Write 订阅快照，以及 64 字节对齐内存池与动态 2 帧保留策略。
+  - **FFmpeg**：启用多线程软件视频解码，对不透明 YUV 源跳过冗余 `forceOpaqueAlpha` 扫描，仅在保留硬件帧时分配 `extra_hw_frames`，消除 `FfmpegDecoder` 每帧 `SafeHandle` 封装，将 `FrameLayout` 改为 `readonly record struct`，将 `NetworkPacketPrefetchBuffer` 重构为原生包对象池，引入高精度 `WaitableTimer` 等待（`HighResolutionWait`），优化 Windows/Linux/Android 音频缓冲复用，并引入零分配/池化的共享会话扇出（`MediaFrameDelivery`、`ReferenceCountedMediaFrameLease`、`SharedMediaSessionPool`）。
+  - **WebRTC**：新增 AVX2/SSSE3 SIMD 像素转换（`WebRtcPixelConverter`）、带静态释放委托的多线程 FFmpeg 软解、Android MediaCodec 硬件编解码器缓存与 `DirectByteBuffer` 输入写入、改进 RTP 丢包关键帧恢复与连续 GPU 失败回退阈值，以及池化 ALSA 音频缓冲。
+  - **渲染与 UI**：在 `WindowsD3D11Presenter` 中缓存 `ID3D11VideoProcessorInputView` 并启用快速 `ResizeBuffers`，为 `WindowsD3D11DeviceSynchronizer.DeviceLocks` 增加引用计数清理，将 `WindowsD3D11DirectVisualHandler` 切换为帧驱动按需刷新，为 WPF `D3D11ImageMediaOutput` 增加 `SharedD3D9DevicePool` 并减少 GPU Flush，加固跨 D3D11/D3D9Ex/MIL 合成同步，缓存 OpenGL/EGL/DMA-BUF 与 Android SurfaceTexture/NativeSurface 状态与顶点，并通过 `TopLevel.ScalingChanged` 缓存 `RenderScaling`。
+- 更新 NuGet 发布打包与校验流程（`publish-nuget.yml`、`eng/pack-managed.ps1`、`eng/verify-packages.py`），支持 12 个托管包（新增 `FrameFlux.Capture`）与 3 个原生 FFmpeg 包。
 
-### Fixed
+### 修复
 
-- Fixed `CaptureSessionSubscriber.WantsCpuFrame` triggering unnecessary GPU-to-CPU readbacks and BGRA conversions when D3D11 output is preferred.
-- Fixed FFmpeg GPU playback with `SnapshotPolicy.KeepLatestFrame` performing unused GPU-to-CPU readbacks and per-frame LOH allocations.
-- Fixed COM lifetime race between synchronous `IMFSourceReader.ReadSample` and `Stop()` in Windows Media Foundation capture.
-- Fixed transient GPU contention in `WindowsD3D11DirectVisualHandler` permanently degrading to software fallback.
+- 修复 `CaptureSessionSubscriber.WantsCpuFrame` 在优先 D3D11 输出时仍触发冗余 GPU→CPU 回读与 BGRA 转换的问题。
+- 修复 FFmpeg GPU 播放开启 `SnapshotPolicy.KeepLatestFrame` 时产生无用回读与每帧 LOH 分配的问题。
+- 修复 Windows Media Foundation 采集同步 `IMFSourceReader.ReadSample` 与 `Stop()` 之间的 COM 生命周期竞态。
+- 修复 `WindowsD3D11DirectVisualHandler` 遇到短暂 GPU 竞争时永久降级为软件渲染的问题。
 
-### Removed
+### 移除
 
-- Removed preview Unity 2022.3 LTS integration (`FrameFlux.Unity.Native`, `FrameFlux.Unity.Tests`, `unity/com.frameflux.player`, Unity packaging/smoke scripts, and `docs/UNITY-COMPATIBILITY.md`).
+- 移除预览版 Unity 2022.3 LTS 集成工程、包资源与相关文档。
 
 ## [0.1.4] - 2026-11-20
 
-### Added
+### 新增
 
-- Multi-platform `MediaSessionSharingMode.Shared` support across all video presentation modes (`Automatic`, `GpuComposition`, `NativeSurface`, `SoftwareBitmap`), including mixed-mode multi-view delivery and dynamic view attach/detach on Windows D3D11 (WPF and Avalonia), Linux X11/EGL/DMA-BUF (Avalonia), and Android MediaCodec/EGL/SurfaceTexture (Avalonia).
-- Public `IMediaAudioOutput` contract and `FfmpegMediaPlayerFactoryOptions.AudioOutputFactory` for custom PCM audio sinks.
-- `.NET Standard 2.1` target framework support for `FrameFlux.Abstractions`, `FrameFlux.Presentation`, `FrameFlux.FFmpeg`, and `FrameFlux.WebRtc`.
-- Unity 2022.3 LTS (Windows x64) UPM preview package sources and packaging scripts (`com.frameflux.player`, `MediaView`, `MediaRawImage`, `MediaMaterial`, `UnityAudioOutput`).
+- 在全部视频呈现模式（`Automatic`、`GpuComposition`、`NativeSurface`、`SoftwareBitmap`）下提供跨平台 `MediaSessionSharingMode.Shared` 支持，支持混合模式多视图投递与动态挂载/卸载（Windows WPF/Avalonia D3D11、Linux Avalonia X11/EGL/DMA-BUF、Android Avalonia MediaCodec/EGL/SurfaceTexture）。
+- 公开 `IMediaAudioOutput` 契约与 `FfmpegMediaPlayerFactoryOptions.AudioOutputFactory`，支持自定义 PCM 音频输出。
+- 为 `FrameFlux.Abstractions`、`FrameFlux.Presentation`、`FrameFlux.FFmpeg` 与 `FrameFlux.WebRtc` 新增 `.NET Standard 2.1` 目标框架支持。
 
-### Changed
+### 变更
 
-- Synchronized shared D3D11 device and video context operations (`WindowsD3D11DeviceSynchronizer`) and reserved extra hardware decode surfaces (`extra_hw_frames`) for concurrent shared hardware rendering on Windows.
-- Made concurrent `DisposeAsync` calls share a single disposal task, preserved injected audio factories across software decoder fallback, and reported injected audio sinks in WebRTC diagnostics.
-- Removed redundant eager FFmpeg registration from the Avalonia desktop demo.
+- 同步共享 D3D11 设备与视频上下文操作（`WindowsD3D11DeviceSynchronizer`），并为 Windows 并发共享硬件渲染预留额外硬解表面（`extra_hw_frames`）。
+- 并发 `DisposeAsync` 调用共享同一释放任务；软件解码回退时保留注入的音频工厂，并在 WebRTC 诊断中上报注入的音频输出。
+- 移除 Avalonia 桌面端示例中冗余的启动期 FFmpeg 预注册调用。
 
-### Fixed
+### 修复
 
-- Set `eglSwapInterval(..., 0)` on Linux X11 `NativeSurface` presenters to prevent multi-view presentation blocking.
+- 为 Linux X11 `NativeSurface` 呈现器设置 `eglSwapInterval(..., 0)`，避免多视图呈现阻塞。
 
 ## [0.1.3] - 2026-10-08
 
-### Fixed
+### 修复
 
-- Restored H.264 video with go2rtc/Pion WebRTC sources by advertising compatible SDP profile and packetization parameters.
+- 通过通告兼容的 SDP Profile 与打包参数，恢复 go2rtc/Pion WebRTC 源的 H.264 视频播放。
 
-### Changed
+### 变更
 
-- Replaced the Windows x64 runtime with FFmpeg 9.0.1, including D3D11VA/DXVA2 hardware decoding and Schannel HTTPS.
-- Rebuilt Linux x64 FFmpeg 9.0.1 on Ubuntu 22.04 for a glibc 2.35 baseline, retaining VAAPI, libdrm and HTTPS support.
-- Publish Windows, Linux and Android native asset packages with corresponding source, build instructions and LGPL license texts. Android packages include the existing 16 KB aligned arm64 and x64 libraries.
+- 将 Windows x64 运行时升级为 FFmpeg 9.0.1（启用 D3D11VA/DXVA2 硬解与 Schannel HTTPS）。
+- 在 Ubuntu 22.04（glibc 2.35 基线）重新构建 Linux x64 FFmpeg 9.0.1，保留 VAAPI、libdrm 与 HTTPS 支持。
+- 随 Windows、Linux、Android 原生资产包提供对应源码、构建说明与 LGPL 许可文本（Android 包含 16 KB 页对齐的 arm64/x64 库）。
 
 ## [0.1.2] - 2026-09-20
 
-### Added
+### 新增
 
-- Resilient FFmpeg HLS playback for `.m3u8` live streams, including packet prefetch and buffered audio output.
-- Long-running HLS audio/video clock recovery and diagnostics for audio buffering and synchronization.
+- 为 FFmpeg 引擎增加稳定的 HLS（`.m3u8`）直播播放支持，包含包预取与音频缓冲输出。
+- 增加长时运行 HLS 音视频时钟恢复机制以及音频缓冲/同步诊断。
 
-### Changed
+### 变更
 
-- Generalized FFmpeg media session handling beyond RTSP-only terminology.
-- Kept the demo source gain at the neutral `0 dB` default; per-player gain does not change the system master volume.
-- Updated package and integration documentation for RTSP/RTSPS, HLS, WebRTC, and local-file sources.
+- 将 FFmpeg 媒体会话处理从仅限 RTSP 泛化为通用媒体源模型。
+- 保持示例默认源增益为 `0 dB`；单播放器增益不影响系统主音量。
+- 更新 RTSP/RTSPS、HLS、WebRTC 与本地文件源的包文档与集成说明。
 
 ## [0.1.1] - 2026-09-08
 
-### Changed
+### 变更
 
-- Improved Avalonia direct-GPU media rendering and Windows D3D11 composition startup behavior.
-- Reduced contention while starting concurrent media operations.
+- 改进 Avalonia 直接 GPU 媒体渲染与 Windows D3D11 合成启动表现。
+- 降低并发媒体操作启动时的锁竞争。
 
 ## [0.1.0] - 2026-09-01
 
-### Added
+### 新增
 
-- Cross-platform media abstractions and an FFmpeg-backed RTSP player.
-- Audio playback, synchronization, volume, mute, diagnostics, and reconnect support.
-- WPF and Avalonia media controls with software and platform GPU presentation paths.
-- Windows D3D11, Linux EGL/VAAPI/DMA-BUF, and Android MediaCodec presentation backends.
-- Dedicated native FFmpeg asset packages for Windows, Linux, and Android.
-- Local file playback with duration, seeking, and pitch-preserving audio/video rates from 0.25x to 4x.
-- MIT licensing and standardized NuGet package metadata.
-
-### Release gates
-
-- Resolve FFmpeg GPLv3-or-later redistribution obligations and record exact build provenance before publishing Windows or Linux native asset packages.
-- Record Android FFmpeg provenance and replace all Android native binaries with 16 KB page-aligned builds before publishing the Android native asset package.
+- 跨平台媒体抽象契约与基于 FFmpeg 的 RTSP 播放器。
+- 音频播放、音画同步、音量、静音、实时诊断与断线重连支持。
+- WPF 与 Avalonia 媒体播放控件及软件/平台 GPU 呈现路径。
+- Windows D3D11、Linux EGL/VAAPI/DMA-BUF 与 Android MediaCodec 呈现后端。
+- 面向 Windows、Linux 与 Android 的独立 FFmpeg 原生资产包。
+- 本地文件播放（含总时长、Seek 与 0.25x~4x 变速不变调）。
+- MIT 开源许可与标准化 NuGet 包元数据。

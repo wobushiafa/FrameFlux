@@ -1,13 +1,10 @@
 # FrameFlux.Rendering.Windows
 
-Shared Windows D3D11 presentation used by the FrameFlux Avalonia and WPF
-controls. The package keeps two distinct outputs:
+供 FrameFlux 的 WPF 与 Avalonia Windows 后端复用的共享 D3D11 视频呈现管线，包含两条独立输出路径：
 
-- a Win32 child-window and DXGI swap-chain presenter for minimum latency;
-- a shared BGRA texture producer with keyed-mutex and D3D9Ex-compatible modes
-  for UI-framework GPU composition.
+- **原生交换链呈现器（`NativeSurface`）**：基于 Win32 子窗口与 DXGI SwapChain，提供最低延迟。
+- **共享 BGRA 纹理生成器（`GpuComposition`）**：支持 Keyed-Mutex 与 D3D9Ex 兼容模式，将硬件帧转换为共享纹理供 UI 框架直接合成。
 
-Both consume decoder-owned D3D11 textures without CPU readback.
+两条路径均直接消费解码器或采集后端提供的 D3D11 纹理，无需回读至 CPU 内存。
 
-Application code normally references a FrameFlux UI package and does not use
-this package directly.
+应用代码通常只需引用 `FrameFlux.Wpf` 或 `FrameFlux.Avalonia.Windows`，无需直接使用本包。

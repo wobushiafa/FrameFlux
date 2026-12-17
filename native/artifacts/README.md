@@ -1,6 +1,6 @@
-# Native runtime artifacts
+# 原生运行时二进制资产布局
 
-Place one complete FFmpeg build for each runtime under the NuGet runtime layout below. FrameFlux loads `avutil`, `swscale`, `avcodec`, and `avformat` directly; no `frameflux_ffmpeg` adapter library is required.
+请按下方 NuGet 运行时目录结构，为每个目标 RID 放入同一套完整的 FFmpeg 构建产物。FrameFlux 直接动态加载 `avutil`、`swscale`、`swresample`、`avcodec`、`avformat` 与 `avfilter`，无需额外的 `frameflux_ffmpeg` 桥接库。
 
 ```text
 native/artifacts/runtimes/
@@ -41,18 +41,12 @@ native/artifacts/runtimes/
     libswscale_neon.so
 ```
 
-All files in one runtime directory must use the same architecture and come from
-the same FFmpeg 9.0.1 build. The published Android package contains `arm64-v8a`
-and `x86_64` libraries with 16 KB ELF LOAD alignment, plus 32-bit `armeabi-v7a`
-(NEON) and `x86` libraries with standard 4 KB alignment. FFmpegKit wrapper
-libraries, `avdevice`, and `libc++_shared.so` are excluded. Linux packages
-require glibc 2.35 or newer. Source and build records are included in each
-native package.
+同一运行时目录下的全部文件必须架构一致且来自同一套 **FFmpeg 9.0.1** 构建。Android 包中的 64 位架构（`arm64-v8a`、`x86_64`）须满足 16 KB ELF LOAD 对齐，32 位架构（`armeabi-v7a` NEON、`x86`）采用标准 4 KB 对齐；不包含 FFmpegKit 封装库、`avdevice` 与 `libc++_shared.so`。Linux 包要求 glibc 2.35 及以上。各原生包均随包附带对应源码与构建记录。
 
-Demo projects set `FrameFluxCopyNativeAssets=true`, so the current host RID is copied automatically. Other local projects can opt in or set the RID explicitly:
+示例项目已默认设置 `FrameFluxCopyNativeAssets=true`，会自动复制当前宿主 RID 的原生库；其他本地项目也可按需开启或显式指定 RID：
 
 ```powershell
 dotnet build -p:FrameFluxCopyNativeAssets=true -p:FrameFluxNativeRuntimeIdentifier=win-x64
 ```
 
-Android `.so` files are packaged into the APK under the matching ABI directory. The Android target maps `android-arm`, `android-arm64`, `android-x86`, and `android-x64` to `lib/armeabi-v7a`, `lib/arm64-v8a`, `lib/x86`, and `lib/x86_64`.
+Android `.so` 文件会按对应 ABI 打包进入 APK：`android-arm`、`android-arm64`、`android-x86`、`android-x64` 分别映射到 `lib/armeabi-v7a`、`lib/arm64-v8a`、`lib/x86` 与 `lib/x86_64`。
