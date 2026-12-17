@@ -1,0 +1,594 @@
+# FrameFlux 完整使用手册
+
+> 本文档面向希望全面了解与集成 **FrameFlux** 的 .NET 开发者，系统介绍框架的**全部核心能力、三大播放引擎（FFmpeg / WebRTC / 本地 USB 采集）、多引擎统一路由、多视图同源共享、全平台 UI 集成（WPF / Avalonia Desktop / Avalonia Android）、无界面后台处理与自定义扩展点**。
+
+## 目录
+
+1. [能力全景与 NuGet 包选型](#1-能力全景与-nuget-包选型)
+2. [核心抽象与统一播放契约（FrameFlux.Abstractions）](#2-核心抽象与统一播放契约framefluxabstractions)
+3. [FFmpeg 媒体引擎（FrameFlux.FFmpeg）](#3-ffmpeg-媒体引擎framefluxffmpeg)
+4. [WebRTC 实时引擎（FrameFlux.WebRtc）](#4-webrtc-实时引擎framefluxwebrtc)
+5. [本地 USB 视频与音频采集（FrameFlux.Capture）](#5-本地-usb-视频与音频采集framefluxcapture)
+6. [多引擎统一路由与多视图同源共享](#6-多引擎统一路由与多视图同源共享)
+7. [UI 控件与平台渲染集成（WPF / Avalonia）](#7-ui-控件与平台渲染集成wpf--avalonia)
+8. [无界面后台拉流、逐帧提取与自定义扩展](#8-无界面后台拉流逐帧提取与自定义扩展)
+9. [常见问题与排查清单](#9-常见问题与排查清单)
+
+---
+
+## 1. 能力全景与 NuGet 包选型
+
+### 1.1 FrameFlux 能做什么
+
+FrameFlux 将**协议与解码引擎**、**硬件纹理与音频渲染**、**UI 控件**彻底解耦，所有引擎实现同一套 `IMediaPlayer` 契约，可自由组合：
+
+| 使用场景 | 协议 / 来源 | 引擎 | 支持平台 | 核心能力 |
+| --- | --- | --- | --- | --- |
+| **本地文件与在线点播** | 本地路径、`file://`、`http://`、`https://`（MP4/MKV/MOV/WebM/TS/FLV 等） | `FfmpegMediaPlayer` | Windows / Linux / Android / `.NET Standard 2.1` | 异步预读缓冲、`Buffering` 状态、暂停、`Duration`、毫秒级 `SeekAsync`、0.25x~4.0x 变速不变调（`atempo`）、硬件解码 |
+| **RTSP/RTSPS 监控直播** | `rtsp://`、`rtsps://` | `FfmpegMediaPlayer` | Windows / Linux / Android / `.NET Standard 2.1` | TCP / UDP / HTTP(S) 隧道传输、`LatencyMode.Low` 低延迟、指数退避+抖动自动重连、多视图共享同源流 |
+| **HLS 直播流** | `http(s)://.../*.m3u8` | `FfmpegMediaPlayer` | Windows / Linux / Android / `.NET Standard 2.1` | 1024 级异步包预取、音频防欠载缓冲、长时音画时钟漂移自动恢复 |
+| **WebRTC 超低延迟互动流** | WHEP、WHIP、`webrtc://`、go2rtc WebSocket（含被动 ICE TCP）、Direct SDP / JSON | `WebRtcMediaPlayer` | Windows / Linux / Android / `.NET Standard 2.1` | H.264 / H.265 / VP8 / VP9 / AV1 / JPEG 视频，G.711 PCMA/PCMU 音频，RTCP NACK/PLI 关键帧恢复，有界防阻塞解码队列 |
+| **本地 USB 摄像头与采集卡** | `capture://video/<index>`、`deviceId`、物理 `usbPort`/`usbHub` | `CaptureMediaPlayer` | Windows / Linux | Windows Media Foundation（默认）+ 可选用户态 WinUSB UVC；Linux V4L2 + DMA-BUF + TurboJPEG；自定义输出缩放、伴随音频、多视图共享与热拔插重连 |
+| **单控件混合播放多协议** | 任意上述 URI 混合切换 | `RoutingMediaPlayerFactory` | 全平台 | 按 URI 规则自动路由至 FFmpeg / WebRTC / Capture，UI 层无需关心底层引擎差异 |
+| **无界面后台 / 视觉分析** | 任意上述媒体源 | 任意 `IMediaPlayer` | 全平台 | `FrameReceived` 逐帧 BGRA32 回调、`CaptureSnapshotAsync` 快照、自定义 `IMediaVideoOutput` / `IMediaAudioOutput` |
+
+### 1.2 NuGet 包组合选型表
+
+FrameFlux 托管包采用 **MIT** 许可；原生 FFmpeg 二进制资产包（`FrameFlux.FFmpeg.NativeAssets.*`）内置 FFmpeg 9.0.1，独立采用 **LGPL-3.0-or-later** 许可（亦可不安装资产包，自行提供合规的 FFmpeg 6/7/8/9 动态库并通过 `FFmpegHelper.RegisterFFmpeg` 指定目录）。
+
+| 目标形态 | 必选 UI / 契约包 | 按需选择的引擎包 | 硬件渲染与原生资产包 |
+| --- | --- | --- | --- |
+| **WPF（Windows）** | `FrameFlux.Wpf` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 若用 FFmpeg 或桌面端 WebRTC 解码：`FrameFlux.FFmpeg.NativeAssets.Windows`（含 `win-x64` / `win-x86` / `win-arm64`） |
+| **Avalonia Desktop（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（D3D11 合成）+ `FrameFlux.FFmpeg.NativeAssets.Windows` |
+| **Avalonia Desktop（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（EGL / DMA-BUF）+ `FrameFlux.FFmpeg.NativeAssets.Linux`（含 `linux-x64` / `linux-arm64` / `linux-x86` / `linux-arm`） |
+| **Avalonia Android（API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（自动引入/注册 `FrameFlux.FFmpeg.Android` MediaCodec 零拷贝）+ `FrameFlux.FFmpeg.NativeAssets.Android`（含 `arm64-v8a` / `x86_64` / `armeabi-v7a` NEON / `x86`） |
+| **无 UI 后台 / 服务 / CLI** | `FrameFlux.Abstractions`（引擎包已传递引用） | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 对应平台的 `FrameFlux.FFmpeg.NativeAssets.*`（仅需本地采集时无需 FFmpeg 原生包） |
+| **`.NET Standard 2.1` 共享类库** | `FrameFlux.Abstractions` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 由最终宿主应用引用平台渲染包与原生资产包 |
+
+---
+
+## 2. 核心抽象与统一播放契约（`FrameFlux.Abstractions`）
+
+命名空间：`FrameFlux`
+
+### 2.1 `MediaSource`
+
+所有媒体源均封装为 `MediaSource`（支持 XAML 字符串类型转换 `MediaSourceTypeConverter`）：
+
+```csharp
+var fromUrl  = MediaSource.Parse("rtsp://192.168.1.100:554/stream1");
+var fromFile = MediaSource.FromFile(@"C:\Videos\sample.mp4");
+var fromUri  = MediaSource.FromUri(new Uri("https://example.com/live/index.m3u8"));
+```
+
+### 2.2 生命周期与状态机（`MediaPlaybackState`）
+
+```text
+Idle ──OpenAsync──▶ Opening ──▶ Ready ──PlayAsync──▶ Playing ◀──▶ Buffering / Paused
+                                                        │
+                                        网络/设备异常 ───┼──▶ Reconnecting ──恢复──▶ Playing
+                                                        │
+                                       StopAsync / 故障 ─┴──▶ Stopping ──▶ Stopped / Faulted
+```
+
+运行时可通过 `player.Capabilities` 动态判断当前媒体源支持哪些操作：
+
+- `IsLive`：是否为直播/采集源
+- `CanPause`：是否支持 `PauseAsync()`
+- `CanSeek`：是否支持 `SeekAsync(TimeSpan)`（HTTP 点播若服务端不支持随机读取，首次 Seek 失败会自动降级为 `false`）
+- `CanChangePlaybackRate`：是否支持修改 `PlaybackRate`（`0.25` ~ `4.0`）
+- `CanCaptureSnapshots`：是否允许调用 `CaptureSnapshotAsync()`
+
+### 2.3 `MediaOpenOptions` 全量参数参考
+
+调用 `OpenAsync(source, options)` 或设置 `MediaView.OpenOptions` 时使用，所有值均会在打开前通过 `Validate()` 校验：
+
+| 配置类 / 属性 | 类型 | 默认值 | 取值范围 / 说明 |
+| --- | --- | --- | --- |
+| `MediaOpenOptions.SessionSharing` | `MediaSessionSharingMode` | `Dedicated` | `Dedicated`（独占物理会话）或 `Shared`（同源多视图共享物理会话） |
+| `Network.Transport` | `MediaTransport` | `Automatic` | `Automatic`、`Tcp`、`Udp`、`HttpTunnel`、`HttpsTunnel`（RTSP 传输方式） |
+| `Network.OpenTimeout` | `TimeSpan?` | `5s` | 打开超时；`null` 表示不限时，非空须 `> 0` |
+| `Network.EndpointProbeTimeout` | `TimeSpan?` | `null` | 端点预探测超时；`null` 禁用，非空须 `> 0` |
+| `Network.ReadTimeout` | `TimeSpan?` | `5s` | 读包超时；`null` 禁用，非空须 `> 0` |
+| `Network.InitialBufferDuration` | `TimeSpan` | `3s` | `0s ~ 30s`；HTTP/HTTPS 点播首次起播缓冲时长（不影响 RTSP/HLS） |
+| `Network.RebufferDuration` | `TimeSpan` | `2s` | `0s ~ 30s`；HTTP/HTTPS 点播缓冲耗尽后的重新缓冲时长 |
+| `Network.LatencyMode` | `MediaLatencyMode` | `Default` | `Default` 或 `Low`（对 RTSP 等非 HLS/HTTP 源启用 `low_delay` 与低延迟队列） |
+| `Network.Reconnect.IsEnabled` | `bool` | `true` | 是否在可恢复断流时自动重连（适用于 FFmpeg 直播与 Capture 热拔插） |
+| `Network.Reconnect.InitialDelay` | `TimeSpan` | `3s` | `>= 0`；首次重连退避延迟 |
+| `Network.Reconnect.MaximumDelay` | `TimeSpan` | `1m` | `>= InitialDelay`；指数退避延迟上限（附带随机抖动） |
+| `Network.Reconnect.MaximumAttempts` | `int?` | `null` | 最大重连次数；`null` 表示无限重试 |
+| `Video.DecodingPolicy` | `MediaVideoDecodingPolicy` | `Automatic` | `Automatic`（Win/Linux/Android 偏向硬解）、`SoftwareOnly`、`HardwarePreferred`（硬解失败回退软解）、`HardwareRequired`（硬解失败即报错） |
+| `Video.MaximumWidth` / `MaximumHeight` | `int?` | `null` | 可选分辨率上限（供格式选择与约束使用） |
+| `Video.MaximumFrameRate` | `double?` | `null` | 可选帧率上限 |
+| `Video.SnapshotPolicy` | `MediaSnapshotPolicy` | `Disabled` | `Disabled`（保持零回读）或 `KeepLatestFrame`（保留最新 BGRA 快照以支持 `CaptureSnapshotAsync`） |
+| `Audio.IsEnabled` | `bool` | `true` | 是否启用音频解码与输出 |
+| `Audio.GainDecibels` | `double` | `0.0` | `-60 dB ~ +24 dB`；源级前置增益，不影响操作系统全局主音量 |
+| `Audio.OutputDeviceId` | `string?` | `null` | 指定平台音频输出设备 ID；`null` 跟随系统默认输出设备 |
+| `Audio.BufferDuration` | `TimeSpan` | `100ms` | `10ms ~ 2s`；音频输出目标缓冲延迟（HTTP MP4/HLS 内部至少使用 500ms 以防抖动） |
+
+### 2.4 实时诊断与可观测性（`MediaDiagnostics`）
+
+任意时刻都可通过 `player.Diagnostics` 获取运行状态：
+
+- **视频与性能**：`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`ReadMilliseconds`、`DecodeMilliseconds`、`PerformanceSampleCount`、`LastError`
+- **音频诊断（`Diagnostics.Audio`）**：`Backend`（WASAPI / waveOut / ALSA / AudioTrack / Custom）、`OutputDeviceId`、`OutputDeviceName`、`SampleRate`、`Channels`、`ConfiguredBufferDuration`、`QueuedDuration`、`IsOperational`、`RecoveryCount`、`LastError`
+- **音画同步（`Diagnostics.Synchronization`）**：`AudioPosition`、`VideoPosition`、`AudioVideoOffset`、`DroppedVideoFrames`、`DelayedVideoFrames`、`ClockResetCount`
+- **重连统计（`Diagnostics.Reconnect`）**：`ConsecutiveFailures`、`TotalAttempts`、`RecoveryCount`、`NextDelay`
+- **OpenTelemetry 指标与追踪**：`FrameFlux.FFmpeg` 内置 `ActivitySource("FrameFlux.FFmpeg")` 与 `Meter("FrameFlux.FFmpeg")`（暴露 `rtsp.sessions.*`、`rtsp.frames.delivered`、`rtsp.reconnect.*`、`rtsp.frame.read.duration`、`rtsp.frame.decode.duration` 等指标）。
+
+---
+
+## 3. FFmpeg 媒体引擎（`FrameFlux.FFmpeg`）
+
+命名空间：`FrameFlux.FFmpeg`（Android 硬件解码扩展：`FrameFlux.FFmpeg.Android`）
+
+### 3.1 原生库加载机制与版本支持
+
+`FrameFlux.FFmpeg` 核心包不包含原生二进制，在运行时动态绑定 `avutil`、`swresample`、`swscale`、`avcodec`、`avformat`、`avfilter` 6 个共享库，严格校验同一主版本 ABI，支持 **FFmpeg 6 / 7 / 8 / 9**：
+
+- **自动查找**：安装了 `FrameFlux.FFmpeg.NativeAssets.*` 后会自动搜索 `<AppBase>`、`native/`、`<RID>/native/`、`runtimes/<RID>/native/` 与系统路径。
+- **Linux 重要提示**：在进程启动早期（初始化 UI 或其他多媒体库之前）调用一次 `FFmpegHelper.RegisterFFmpeg()`，确保优先加载打包的 FFmpeg 而非系统同 SONAME 库。
+- **自定义 FFmpeg 目录**：
+
+```csharp
+// 在创建任何播放器前调用（每进程仅可配置一次）
+FFmpegHelper.RegisterFFmpeg(@"C:\custom-ffmpeg\bin");
+```
+
+### 3.2 点播（本地文件 / HTTP / HTTPS）示例
+
+```csharp
+using FrameFlux;
+using FrameFlux.FFmpeg;
+
+var factory = new FfmpegMediaPlayerFactory();
+await using var player = factory.Create();
+
+player.StateChanged += (_, e) =>
+{
+    if (e.NewState == MediaPlaybackState.Buffering)
+        Console.WriteLine("正在缓冲网络数据...");
+};
+
+await player.OpenAsync(
+    MediaSource.Parse("https://example.com/videos/demo.mp4"),
+    new MediaOpenOptions
+    {
+        Network = new MediaNetworkOptions
+        {
+            InitialBufferDuration = TimeSpan.FromSeconds(3),
+            RebufferDuration = TimeSpan.FromSeconds(2),
+            ReadTimeout = TimeSpan.FromSeconds(20)
+        },
+        Video = new MediaVideoOptions
+        {
+            DecodingPolicy = MediaVideoDecodingPolicy.HardwarePreferred,
+            SnapshotPolicy = MediaSnapshotPolicy.KeepLatestFrame
+        }
+    });
+
+await player.PlayAsync();
+
+// 变速不变调（0.25x ~ 4.0x，通过 libavfilter atempo 链式滤镜实现）
+if (player.Capabilities.CanChangePlaybackRate)
+    player.PlaybackRate = 1.5;
+
+// 精准跳转与暂停
+if (player.Capabilities.CanSeek)
+    await player.SeekAsync(TimeSpan.FromSeconds(30));
+
+if (player.Capabilities.CanPause)
+    await player.PauseAsync();
+```
+
+### 3.3 RTSP / HLS 直播与并发开流限流
+
+当大量监控通道同时启动时，可通过 `FfmpegMediaPlayerFactoryOptions.MaximumConcurrentOpenOperations` 控制并发探测与开流数（默认按 CPU 核数在 `2 ~ 4` 之间自动选择；设为 `null` 取消限制）：
+
+```csharp
+var factory = new FfmpegMediaPlayerFactory(new FfmpegMediaPlayerFactoryOptions
+{
+    MaximumConcurrentOpenOperations = 4,
+    // 可选：注入自定义 PCM 音频输出（仅 Dedicated 会话支持）
+    // AudioOutputFactory = (sampleRate, channels) => new MyCustomAudioOutput(sampleRate, channels)
+});
+
+var liveOptions = new MediaOpenOptions
+{
+    SessionSharing = MediaSessionSharingMode.Shared, // 多视图共享同一条拉流
+    Network = new MediaNetworkOptions
+    {
+        Transport = MediaTransport.Tcp,
+        LatencyMode = MediaLatencyMode.Low,
+        OpenTimeout = TimeSpan.FromSeconds(5),
+        ReadTimeout = TimeSpan.FromSeconds(5),
+        Reconnect = new MediaReconnectOptions
+        {
+            IsEnabled = true,
+            InitialDelay = TimeSpan.FromSeconds(1),
+            MaximumDelay = TimeSpan.FromSeconds(30),
+            MaximumAttempts = null // 持续自动重连
+        }
+    },
+    Video = new MediaVideoOptions
+    {
+        DecodingPolicy = MediaVideoDecodingPolicy.HardwarePreferred
+    }
+};
+```
+
+### 3.4 各平台硬件解码说明
+
+- **Windows**：`D3D11VA`，支持 FFmpeg 7/8/9 x64，直接输出 `D3D11Texture` 供 WPF/Avalonia 零拷贝渲染。
+- **Linux**：`VAAPI`，导出 DRM PRIME `DmaBuf` 交由 EGLImage 直通渲染，不可用时在 `HardwarePreferred` / `Automatic` 下自动回退软解。
+- **Android**：`FrameFlux.FFmpeg.Android` 的 `FrameFluxAndroidMediaCodec.Register()`（调用 `UseFrameFluxAndroid()` 时自动注册）将 FFmpeg 解复用的 H.264/HEVC Annex-B 帧送入 Android `MediaCodec` 硬件解码并直出至 `SurfaceTexture` 外部 OES 纹理。
+
+---
+
+## 4. WebRTC 实时引擎（`FrameFlux.WebRtc`）
+
+命名空间：`FrameFlux.WebRtc`
+
+基于 `SIPSorcery` 实现 ICE / DTLS-SRTP / RTP / RTCP / SDP，支持多种信令方式与可插拔编解码器：
+
+### 4.1 支持的信令与源构造（`WebRtcSource` / `WebRtcEndpointResolver`）
+
+| 源形式 | 示例 | 识别为 |
+| --- | --- | --- |
+| WHEP 端点 | `WebRtcSource.FromWhep("https://host/stream/whep")` 或 `webrtc://host/stream/whep` | `WebRtcEndpointKind.Whep`（关闭时自动 HTTP `DELETE` 清理会话） |
+| WHIP 端点 | `https://host/stream/whip` | `WebRtcEndpointKind.Whip` |
+| go2rtc WebSocket | `ws://host:1984/api/ws?src=cam1` 或 `http://host:1984/stream.html?src=cam1` | `WebRtcEndpointKind.Go2RtcWebSocket`（支持 Trickle ICE 及 RFC 4571 被动 ICE TCP 候选） |
+| Direct SDP | `WebRtcSource.FromSdp("v=0\r\n...")` 或 `.sdp` 文件 | `WebRtcEndpointKind.DirectSdp` |
+| JSON 配置 | `WebRtcSource.FromJson("{\"sdp\":\"...\",\"type\":\"offer\",\"iceServers\":[...]}")` 或 `.json` 文件 | `WebRtcEndpointKind.JsonConfig` |
+
+### 4.2 配置项（`WebRtcPlayerOptions`）与示例
+
+```csharp
+using FrameFlux;
+using FrameFlux.WebRtc;
+using SIPSorcery.Net;
+
+var webRtcFactory = new WebRtcMediaPlayerFactory(new WebRtcPlayerOptions
+{
+    IceServers = [new RTCIceServer { urls = "stun:stun.l.google.com:19302" }],
+    AuthToken = "optional-bearer-token",
+    CustomHeaders = { ["X-Client"] = "FrameFlux" },
+    SignalingTimeout = TimeSpan.FromSeconds(30),
+    VideoRtpReorderTimeout = TimeSpan.FromMilliseconds(80), // 设为 Zero 可关闭乱序重排
+    MaxPendingVideoFrames = 64,                             // 有界解码队列，防止慢解码阻塞网络接收
+    MaxPendingVideoBytes = 16 * 1024 * 1024,
+    MaxPendingVideoAge = TimeSpan.FromSeconds(2),
+    // 可选：注入自定义视频解码器或音频输出
+    // VideoDecoder = new MyCustomWebRtcVideoDecoder(),
+    // AudioOutput = new MyCustomWebRtcAudioOutput()
+});
+
+await using var player = (WebRtcMediaPlayer)webRtcFactory.Create();
+player.AudioSamplesReceived += (_, pcm16) =>
+{
+    // 可实时订阅解码后的 G.711 -> 16-bit PCM 音频样本
+};
+
+await player.OpenAsync(WebRtcSource.FromWhep("https://example.com/live/whep"));
+await player.PlayAsync();
+
+// 需要时可主动向远端发送 RTCP PLI 请求关键帧
+player.RequestKeyFrame();
+```
+
+### 4.3 音视频解码说明
+
+- **视频**：协商 H.264 / H.265 / VP8 / VP9 / AV1 / JPEG。桌面端通过 `FfmpegWebRtcVideoDecoder` 动态加载 FFmpeg 解码（Windows 支持 D3D11VA 直出 `D3D11Texture`）；Android 端 H.264/H.265 默认优先使用 `MediaCodec` 硬件解码直出 Surface，其余编码自动回退至 FFmpeg 或自定义 `IWebRtcVideoDecoder`。
+- **音频**：内置零分配 `G711Decoder`（PCMA / PCMU），默认输出分别为 Windows `waveOut`、Linux `ALSA`、Android `AudioTrack`，也可通过 `IWebRtcAudioOutput` 替换。
+
+---
+
+## 5. 本地 USB 视频与音频采集（`FrameFlux.Capture`）
+
+命名空间：`FrameFlux.Capture`
+
+支持 **Windows**（Media Foundation 默认 + 可选用户态 WinUSB UVC + WASAPI）与 **Linux**（V4L2 + DMA-BUF + `libturbojpeg.so.0` + ALSA）。
+
+### 5.1 枚举设备、格式与 USB 物理拓扑
+
+```csharp
+using FrameFlux.Capture;
+
+var videoDevices = MediaCaptureDevices.GetVideoDevices(includeFormats: true);
+foreach (var cam in videoDevices)
+{
+    Console.WriteLine(
+        $"{cam.UniqueDisplayName} | Hub={cam.UsbHubInstanceId ?? "-"} | Port={cam.UsbPortNumber?.ToString() ?? "-"} | Audio={cam.PairedAudioDeviceId ?? "None"}");
+    foreach (var fmt in cam.Formats)
+    {
+        Console.WriteLine($"  - {fmt.Width}x{fmt.Height} @ {fmt.FrameRate:F1}fps ({fmt.PixelFormat})");
+    }
+}
+
+var audioDevices = MediaCaptureDevices.GetAudioDevices();
+```
+
+- 在 Windows 上，设备会自动读取 `UsbHubInstanceId` 与 1-based `UsbPortNumber` 并按物理拓扑稳定排序；多台同名设备自动按端口号去重命名（如 `USB Camera (Port 1)`、`USB Camera (Port 2)`）。
+
+### 5.2 构造 `capture://` 源与常用参数
+
+```csharp
+// 1. 按索引打开（支持指定目标宽高、帧率、像素格式与伴随音频）
+var byIndex = CaptureSource.FromDeviceIndex(
+    index: 0,
+    width: 1280,
+    height: 720,
+    frameRate: 30,
+    pixelFormat: MediaCapturePixelFormat.Nv12,
+    enablePairedAudio: true);
+
+// 2. 按发现的设备信息打开，并显式控制音频模式（AutoPaired / Disabled / SpecificDevice / DefaultSystemInput）
+var byDevice = CaptureSource.FromDeviceWithAudioMode(
+    videoDevices[0],
+    CaptureAudioMode.Disabled,
+    width: 640,
+    height: 480);
+
+// 3. 按物理 USB 端口号定位（当同型号摄像头无唯一序列号时推荐）
+var byPort = CaptureSource.FromUsbPort(
+    usbPortNumber: 1,
+    usbHubInstanceId: videoDevices[0].UsbHubInstanceId,
+    width: 1280,
+    height: 720);
+```
+
+- **任意自定义输出尺寸**：若指定的 `width`/`height` 不在设备原生格式列表中，引擎会选取最匹配的原生流，并在 Windows 上优先通过 Media Foundation Video Processor MFT（XVP）或池化 CPU `ResizeBgra32`（盒式平均降采样 / 双线性缩放）、在 Linux 上通过池化 CPU 缩放输出精确尺寸。
+- **采集选项（`CapturePlayerOptions`）**：可全局配置默认 `PreferredWidth`/`Height`/`FrameRate`/`PixelFormat`、`EnableHardwareVideoOutput`（默认 `true`）、帧缓冲池上限（`MaxPoolBufferCount = 8`、`MaxPoolRetainedBytes = 64 MiB`），以及 Windows 可选 WinUSB UVC 参数。
+
+### 5.3 Windows 可选用户态 WinUSB UVC 后端（进阶）
+
+默认情况下 Windows 始终使用系统原生 Media Foundation（`usbvideo.sys`）。仅当业务侧需要显式控制 USB UVC 等时传输的 `AlternateSetting`、单微帧包大小或带宽上限时，才需主动选择 `CaptureBackendPreference.WinUsbUvc`（或 URI 参数 `backend=winusb`）：
+
+- **无显式约束时遵循标准 UVC**：不传 `alt` / `maxPacketSize` / `maxBandwidthMbps` 时严格采用设备 `VS_PROBE` 返回的 `dwMaxPayloadTransferSize`，不做隐式降档（`AllowAlternateSettingFallback` 默认 `false`）。
+- **I/O 与解码渲染解耦**：独立的等时 I/O + 组帧线程通过非阻塞、零拷贝最新帧邮箱（drop-oldest）将数据交给独立解码/缩放/GPU 上传线程，防止渲染或业务回调阻塞 USB 传输。
+- **驱动管理与独占边界**：
+  - 绑定到 `winusb.sys` 期间，对应摄像头接口不可同时被 Media Foundation / DirectShow / OpenCV / Windows 相机使用，且 `winusb.sys` 每接口仅允许单句柄打开。
+  - 驱动切换封装在独立的 `WindowsWinUsbDeviceBinder`（`EnumerateUvcUsbDevices`、`BindToWinUsbAsync`、`RestoreNativeDriverAsync`、`RestoreAllManagedDevicesAsync`、`AcquireTemporaryBindingAsync`），采用跨进程命名互斥锁、无损追加/移除 `DeviceInterfaceGUIDs` 以及内核级 `DeleteOnClose` 跨进程租约，支持业务主进程以普通权限拉流。
+  - 若在提权进程中希望由播放器按需自动绑定并在最后租约释放后恢复 `usbvideo.sys`，可显式开启 `CapturePlayerOptions.AutoManageWinUsbDriver = true`（或 URI 参数 `autoBindWinUsb=true`，默认 `false`）。
+
+完整 `capture://` URI 参数表与代码示例请参阅 [src/FrameFlux.Capture/README.md](../src/FrameFlux.Capture/README.md)。
+
+---
+
+## 6. 多引擎统一路由与多视图同源共享
+
+### 6.1 单控件多协议路由（`RoutingMediaPlayerFactory`）
+
+使用 `FrameFlux.Capture` 提供的 `RoutingMediaPlayerFactory`，只需一个 `MediaView` 即可同时播放本地摄像头、WebRTC、RTSP、HLS 与本地文件：
+
+```csharp
+using FrameFlux;
+using FrameFlux.Capture;
+using FrameFlux.FFmpeg;
+using FrameFlux.WebRtc;
+
+var ffmpegFactory  = new FfmpegMediaPlayerFactory();
+var webRtcFactory  = WebRtcMediaPlayerFactory.Instance;
+var captureFactory = CaptureMediaPlayerFactory.Instance;
+
+IMediaPlayerFactory unifiedFactory = new RoutingMediaPlayerFactory(
+    fallbackFactory: ffmpegFactory,
+    new MediaPlayerRoute(CaptureSource.IsCaptureSource, captureFactory),
+    new MediaPlayerRoute(IsWebRtcSource, webRtcFactory));
+
+// 注入到 WPF 或 Avalonia 的 MediaView
+Player.PlayerFactory = unifiedFactory;
+
+static bool IsWebRtcSource(MediaSource source)
+{
+    var scheme = source.Uri.Scheme;
+    if (scheme.Equals("webrtc", StringComparison.OrdinalIgnoreCase) ||
+        scheme.Equals("ws", StringComparison.OrdinalIgnoreCase) ||
+        scheme.Equals("wss", StringComparison.OrdinalIgnoreCase) ||
+        scheme.Equals("data", StringComparison.OrdinalIgnoreCase))
+        return true;
+
+    var path = source.Uri.AbsolutePath;
+    return path.EndsWith("/whep", StringComparison.OrdinalIgnoreCase) ||
+           path.EndsWith("/whip", StringComparison.OrdinalIgnoreCase) ||
+           path.EndsWith("/api/ws", StringComparison.OrdinalIgnoreCase) ||
+           path.EndsWith("/stream.html", StringComparison.OrdinalIgnoreCase);
+}
+```
+
+### 6.2 多视图共享同一物理流（`MediaSessionSharingMode.Shared`）
+
+当界面需要同时在**主视图 + 缩略图 / 画中画 / 多分屏**展示同一路直播流或同一个 USB 摄像头时，将 `MediaOpenOptions.SessionSharing` 设为 `MediaSessionSharingMode.Shared`：
+
+- **工作原理**：
+  - `FfmpegMediaPlayerFactory`：在**同一个 Factory 实例**内按 `(Source.Uri, 流相关选项)` 引用计数复用同一条物理拉流与解码器（适用于直播源；可 Seek 点播源需使用 `Dedicated`）。
+  - `CaptureMediaPlayer`：通过进程内 `CaptureSessionPool.Shared` 按规范化设备 ID / USB 端口及采集选项共享同一个物理摄像头会话，支持混合 `GpuComposition`、`NativeSurface` 与 `SoftwareBitmap` 视图同时消费且各自独立停止。
+- **使用要点**：
+  - 多个视图务必复用同一个 `FfmpegMediaPlayerFactory` 实例，并保持相同的 `Source` 与流选项。
+  - 各逻辑播放器拥有独立事件和生命周期，只有当最后一个引用释放时才关闭底层物理采集/拉流连接。
+
+```csharp
+var sharedFactory = new FfmpegMediaPlayerFactory();
+var sharedOptions = new MediaOpenOptions
+{
+    SessionSharing = MediaSessionSharingMode.Shared,
+    Video = new MediaVideoOptions { DecodingPolicy = MediaVideoDecodingPolicy.HardwarePreferred }
+};
+
+MainView.PlayerFactory = sharedFactory;
+PreviewView.PlayerFactory = sharedFactory;
+MainView.OpenOptions = sharedOptions;
+PreviewView.OpenOptions = sharedOptions;
+
+var live = MediaSource.Parse("rtsp://192.168.1.100:554/stream1");
+MainView.Source = live;
+PreviewView.Source = live; // 复用同一物理连接与解码结果
+```
+
+---
+
+## 7. UI 控件与平台渲染集成（WPF / Avalonia）
+
+### 7.1 呈现模式与解码策略组合
+
+| 呈现模式（`MediaVideoPresentationMode`） | 底层机制 | 是否支持 XAML/AXAML 浮层 | 适用场景 |
+| --- | --- | --- | --- |
+| `Automatic`（默认） | 平台 GPU 呈现可用且非 `SoftwareOnly` 时选 `GpuComposition`，否则选 `SoftwareBitmap` | 是 | 绝大多数应用的推荐默认值 |
+| `GpuComposition` | Windows：D3D11 共享纹理（WPF `D3DImage` / Avalonia ANGLE 直接合成）；Linux：EGLImage + VAAPI DMA-BUF；Android：`SurfaceTexture` + `GL_TEXTURE_EXTERNAL_OES` | **是** | 硬件零拷贝且需要在视频上方叠加控制条、字幕、识别框等 UI 元素 |
+| `NativeSurface` | Windows：子 HWND + DXGI SwapChain；Linux：X11 子窗口 + 独立 EGL Surface；Android：`SurfaceView` | **否**（受原生窗口 Airspace 限制，存在浮层时会拒绝显式 `NativeSurface`） | 追求最低合成开销、无上层 UI 遮挡的纯画面展示 |
+| `SoftwareBitmap` | CPU 内存 `Bgra32` 写入 `WriteableBitmap` | **是** | 无 GPU / 远程桌面 / 强制要求软解与便携截图的场景 |
+
+- **运行时容灾**：在 `Automatic` 或 `HardwarePreferred` 策略下，连续 3 次硬件呈现失败会自动降级（`NativeSurface → GpuComposition → SoftwareBitmap`），可通过只读属性 `EffectivePresentationMode`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics` 实时观察实际生效路径。
+
+### 7.2 WPF（`FrameFlux.Wpf.MediaView`）
+
+`MediaView` 继承自 `Grid`，直接在 `<ff:MediaView>...</ff:MediaView>` 内放置的子元素即为视频上方浮层：
+
+```xml
+<Window x:Class="MyApp.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ff="clr-namespace:FrameFlux.Wpf;assembly=FrameFlux.Wpf">
+    <ff:MediaView x:Name="Player"
+                  AutoPlay="True"
+                  KeepPlaybackAlive="False"
+                  PresentationMode="GpuComposition"
+                  Stretch="Uniform"
+                  Volume="1.0"
+                  IsMuted="False">
+        <!-- 仅 GpuComposition / SoftwareBitmap 下可叠加 WPF 浮层 -->
+        <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12"
+                Background="#88000000" CornerRadius="6" Padding="8,4">
+            <TextBlock Text="LIVE" Foreground="White" />
+        </Border>
+    </ff:MediaView>
+</Window>
+```
+
+**常用属性、事件与方法**：
+- 依赖属性：`Source`、`OpenOptions`、`PresentationMode`、`PlayerFactory`（**必填**）、`AutoPlay`（默认 `true`）、`KeepPlaybackAlive`（默认 `false`，控件卸载时自动停止）、`Volume`（`0..1`，双向绑定）、`IsMuted`（双向绑定）、`Stretch`（默认 `Uniform`）。
+- 只读状态属性：`State`、`LastError`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`；CLR 属性：`Position`、`Duration`、`Capabilities`、`PlaybackRate`。
+- 事件：`PlaybackStateChanged`、`PlaybackError`（均自动切回 UI 线程）、`FrameReceived`（各订阅方异常隔离）。
+- 方法：`StartAsync`、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法）。
+
+### 7.3 Avalonia（`FrameFlux.Avalonia.MediaView`）
+
+#### 启动注册（`Program.cs` / `MainActivity.cs`）
+
+```csharp
+using Avalonia;
+using FrameFlux.Avalonia;
+
+// Desktop (Windows / Linux)
+public static AppBuilder BuildAvaloniaApp() =>
+    AppBuilder.Configure<App>()
+        .UsePlatformDetect()
+        .UseFrameFluxWindows()   // 来自 FrameFlux.Avalonia.Windows
+        .UseFrameFluxLinux();    // 来自 FrameFlux.Avalonia.Linux
+
+// Android (MainActivity.cs)
+// builder.UseFrameFluxAndroid(); // 来自 FrameFlux.Avalonia.Android，自动注册 MediaCodec
+```
+
+> **Windows 高级开关**：`UseFrameFluxWindows()` 默认启用直接 GPU 合成绘制；如遇特殊显卡驱动兼容问题，可在应用启动前调用 `AppContext.SetSwitch("FrameFlux.Windows.DirectGpuDrawing", false)` 回退至纹理快照合成路径。
+
+#### AXAML 浮层用法（注意使用 `Overlay` 属性）
+
+与 WPF 不同，Avalonia `MediaView` 继承自 `Control`，请通过显式 `Overlay` 属性放置上层控件：
+
+```xml
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ff="clr-namespace:FrameFlux.Avalonia;assembly=FrameFlux.Avalonia">
+    <ff:MediaView x:Name="Player"
+                  AutoPlay="True"
+                  PresentationMode="Automatic"
+                  Stretch="Uniform">
+        <ff:MediaView.Overlay>
+            <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12"
+                    Background="#88000000" CornerRadius="6" Padding="8,4">
+                <TextBlock Text="LIVE" Foreground="White" />
+            </Border>
+        </ff:MediaView.Overlay>
+    </ff:MediaView>
+</UserControl>
+```
+
+#### Avalonia 桌面端 NativeAOT 发布
+
+`FrameFlux.Abstractions`、`FrameFlux.FFmpeg`、`FrameFlux.WebRtc`、`FrameFlux.Capture` 与 `FrameFlux.Avalonia.*` 均针对 `net8.0` / `net10.0-android` 启用了 AOT 兼容标记。仓库内 Avalonia 桌面示例支持一键发布 Windows x64 NativeAOT：
+
+```powershell
+dotnet publish examples/FrameFlux.Demo.Avalonia.Desktop -c Release -p:EnableNativeAot=true -p:DesktopRuntimeIdentifier=win-x64
+```
+
+---
+
+## 8. 无界面后台拉流、逐帧提取与自定义扩展
+
+### 8.1 后台逐帧提取与快照截取
+
+不依赖任何 UI 框架即可直接消费每一帧 `Bgra32` 图像（适合 AI 推理、截图巡检、录制转推等场景）：
+
+```csharp
+using FrameFlux;
+using FrameFlux.FFmpeg;
+
+await using IMediaPlayer player = new FfmpegMediaPlayer();
+
+player.FrameReceived += (_, frame) =>
+{
+    // frame.Data 为 ReadOnlyMemory<byte>，格式为 Bgra32，含 Width / Height / Stride / Sequence / CapturedAt
+    Console.WriteLine($"Frame #{frame.Sequence}: {frame.Width}x{frame.Height} ({frame.Data.Length} bytes)");
+};
+
+await player.OpenAsync(
+    MediaSource.Parse("rtsp://192.168.1.100:554/stream1"),
+    new MediaOpenOptions
+    {
+        Video = new MediaVideoOptions
+        {
+            DecodingPolicy = MediaVideoDecodingPolicy.SoftwareOnly, // 纯 CPU 抽帧建议避免无谓 GPU 往返
+            SnapshotPolicy = MediaSnapshotPolicy.KeepLatestFrame    // 开启快照保留
+        },
+        Audio = new MediaAudioOptions { IsEnabled = false }
+    });
+
+await player.PlayAsync();
+
+// 截取最新一帧快照
+MediaSnapshot? snapshot = await player.CaptureSnapshotAsync();
+```
+
+> **快照与零回读说明**：对于 `FfmpegMediaPlayer`，若 `SnapshotPolicy == Disabled` 则保持完全零回读，`CaptureSnapshotAsync()` 不会返回帧；开启 `KeepLatestFrame` 后可获取最新 BGRA 快照（注：在 `FfmpegMediaPlayer` 直接绑 `D3D11Texture` 专用输出时，为保障零回读不会公开快照能力，需使用 `SoftwareBitmap` / `GpuComposition` 或订阅 CPU 路径）。`CaptureMediaPlayer` 支持按需抓取下一帧快照（最长等待 500ms）。
+
+### 8.2 自定义扩展接口一览
+
+| 扩展点 | 所在包 | 作用与注入方式 |
+| --- | --- | --- |
+| `IMediaVideoOutput` | `FrameFlux.Abstractions` | 接管视频帧呈现（支持声明偏好 `CpuMemory` / `D3D11Texture` / `DmaBuf`，通过 `TryPresent(IMediaFrameLease)` 零拷贝获取帧并自行 `Dispose` 归还租约）。赋值给 `player.VideoOutput`。 |
+| `IMediaAudioOutput` | `FrameFlux.Abstractions` | 接管 FFmpeg 解码后的 48 kHz 立体声 16-bit PCM 流（如写入文件、推流或送入自定义声卡引擎）。通过 `FfmpegMediaPlayerFactoryOptions.AudioOutputFactory` 注入（仅 `Dedicated` 会话）。 |
+| `IWebRtcVideoDecoder` | `FrameFlux.WebRtc` | 替换 WebRTC 视频解码实现。通过 `WebRtcPlayerOptions.VideoDecoder` 注入。 |
+| `IWebRtcAudioOutput` | `FrameFlux.WebRtc` | 替换 WebRTC PCM 音频输出实现（或使用内置 `NullWebRtcAudioOutput.Instance` 静音）。通过 `WebRtcPlayerOptions.AudioOutput` 注入。 |
+| `CapturePixelConverter` | `FrameFlux.Capture` | 公开的高性能 SIMD 像素转换工具（`Nv12ToBgra32`、`Yuy2ToBgra32`、`Yuv420PToBgra32`、`Rgb32ToBgra32`、`Rgb24ToBgra32`、`Bgr24ToBgra32`，支持正/负步幅与 BT.601/BT.709 限幅/全幅色彩空间）。 |
+
+---
+
+## 9. 常见问题与排查清单
+
+1. **提示找不到 FFmpeg 动态库或版本不匹配**：
+   - 确认已引用对应平台的 `FrameFlux.FFmpeg.NativeAssets.*` 包，或已调用 `FFmpegHelper.RegisterFFmpeg("<目录>")`；
+   - 确认目录内 `avutil`、`swresample`、`swscale`、`avcodec`、`avformat`、`avfilter` 6 个库齐全且属于同一 FFmpeg 主版本（6/7/8/9），不可混放不同版本；
+   - Linux 应用请在进程启动入口第一时间调用 `FFmpegHelper.RegisterFFmpeg()`。
+2. **显式指定 `NativeSurface` 或 `GpuComposition` 时抛出异常**：
+   - `NativeSurface` 不允许与浮层（WPF 子元素 / Avalonia `Overlay`）同时使用；
+   - Avalonia 端需先在 `AppBuilder` 中注册 `UseFrameFluxWindows()` / `UseFrameFluxLinux()` / `UseFrameFluxAndroid()`；
+   - `DecodingPolicy` 设为 `SoftwareOnly` 时不支持显式 GPU 呈现模式。
+3. **Linux VAAPI 硬件解码未生效**：
+   - 确认宿主机已安装 `libva`（>= 2.14）、`libva-drm`、`libdrm` 及对应显卡 VAAPI 驱动，且当前用户对 `/dev/dri/renderD*` 具备访问权限；查看 `player.Diagnostics.VideoDecoderDiagnostics` 获取实际回退原因。
+4. **`CaptureSnapshotAsync()` 返回 `null`**：
+   - 确认播放已进入 `Playing` 状态且已有首帧到达；
+   - FFmpeg 引擎需显式设置 `OpenOptions.Video.SnapshotPolicy = MediaSnapshotPolicy.KeepLatestFrame`。
+5. **Windows `backend=winusb` 报错找不到 WinUSB 设备或权限不足**：
+   - 默认不自动切换驱动；需预先将摄像头接口绑定到 WinUSB（如 `WindowsWinUsbDeviceBinder.BindToWinUsbAsync`、自定义 INF 或 Zadig），或在管理员权限进程中显式启用 `AutoManageWinUsbDriver = true` / `autoBindWinUsb=true`。
+   - 若提示设备被占用，说明已有其他进程/播放器打开了同一 WinUSB 摄像头接口（`winusb.sys` 单句柄独占）。
