@@ -77,6 +77,16 @@ jobs:
           cache: true
           cache-dependency-path: Directory.Packages.props
 
+      - name: Install Android workload
+        run: dotnet workload install android
+
+      - name: Ensure FFmpeg native libraries are available
+        run: |
+          if ! ldconfig -p | grep -q 'libavcodec\.so'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+
       - name: Restore
         run: dotnet restore tests/FrameFlux.FFmpeg.Tests/FrameFlux.FFmpeg.Tests.csproj && dotnet restore tests/FrameFlux.WebRtc.Tests/FrameFlux.WebRtc.Tests.csproj && dotnet restore tests/FrameFlux.Capture.Tests/FrameFlux.Capture.Tests.csproj && dotnet restore tests/FrameFlux.Avalonia.Linux.Tests/FrameFlux.Avalonia.Linux.Tests.csproj
 

@@ -138,7 +138,10 @@ public sealed class WebRtcBidirectionalAndRecordingTests
     [Fact]
     public async Task OnDemandSnapshotPolicy_HasZeroIdleCacheAndCapturesFreshFrames()
     {
-        await using var player = new WebRtcMediaPlayer();
+        await using var player = new WebRtcMediaPlayer(new WebRtcPlayerOptions
+        {
+            VideoDecoder = new NoOpVideoDecoder()
+        });
         await player.OpenAsync(WebRtcSource.FromSdp(TestVideoOffer), new MediaOpenOptions
         {
             Video = new MediaVideoOptions { SnapshotPolicy = MediaSnapshotPolicy.OnDemand }
@@ -171,6 +174,7 @@ public sealed class WebRtcBidirectionalAndRecordingTests
         var mockInput = new MockAudioInput();
         await using var player = new WebRtcMediaPlayer(new WebRtcPlayerOptions
         {
+            VideoDecoder = new NoOpVideoDecoder(),
             AudioInput = mockInput
         });
 
@@ -226,6 +230,7 @@ public sealed class WebRtcBidirectionalAndRecordingTests
         await using var player = new WebRtcMediaPlayer(new WebRtcPlayerOptions
         {
             HttpClient = httpClient,
+            VideoDecoder = new NoOpVideoDecoder(),
             AudioDirection = WebRtcMediaDirection.SendReceive,
             AudioInput = mockInput,
             AudioEncoder = mockEncoder
@@ -443,5 +448,19 @@ public sealed class WebRtcBidirectionalAndRecordingTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             handler(request);
+    }
+
+    private sealed class NoOpVideoDecoder : IWebRtcVideoDecoder
+    {
+        public MediaVideoDecodingPolicy DecodingPolicy { get; set; } = MediaVideoDecodingPolicy.SoftwareOnly;
+        public bool IsHardwareAccelerated => false;
+        public bool CanOutputD3D11Texture { get; set; }
+        public bool CanDecode(VideoFormat format) => true;
+        public bool TryDecode(ReadOnlySpan<byte> encodedPayload, VideoFormat format, WebRtcFrameBufferPool pool, out WebRtcMediaFrameLease? decodedFrame)
+        {
+            decodedFrame = null;
+            return false;
+        }
+        public void Dispose() { }
     }
 }
