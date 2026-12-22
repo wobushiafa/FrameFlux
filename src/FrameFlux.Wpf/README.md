@@ -22,7 +22,7 @@ Player.PlayerFactory = new FfmpegMediaPlayerFactory();
 将 `MediaView.PresentationMode` 设为 `GpuComposition` 或 `NativeSurface` 并配合支持硬件解码的 `OpenOptions.Video.DecodingPolicy`，即可实现 Windows 端到端零 CPU 回读硬解呈现：
 
 - **`GpuComposition`（Windows 默认推荐）**：将解码器 D3D11 纹理转换为共享 BGRA 纹理并通过 D3D9Ex 提供给 WPF `D3DImage`。由于 `MediaView` 继承自 `Grid`，直接在其内部声明的 WPF 子元素均可叠加渲染在视频上方。
-- **`NativeSurface`**：通过托管在子 HWND 内的 DXGI SwapChain 直接投屏，延迟最低；受 HWND Airspace 规则限制不支持在其上方覆盖 WPF 控件，若存在浮层子元素会拒绝显式 `NativeSurface`。
+- **`NativeSurface`**：通过托管在子 HWND 内的 DXGI SwapChain 直接投屏，延迟最低；当存在浮层子元素且控件挂载于顶层 `Window` 时，控件内部会通过 `AllowsTransparency` 透明跟随浮窗托管浮层（支持视口裁切与空白/`IsHitTestVisible="False"` 穿透，退出 `NativeSurface` 或停止时自动归还至 `MediaView.Children`）；若宿主非顶层 `Window` 或透明浮窗不可用，则自动优雅回退至 `GpuComposition`（再回退 `SoftwareBitmap`）。
 - **`SoftwareBitmap`**：基于 `WriteableBitmap` 的 CPU 渲染路径，兼容性最佳，支持浮层与快照。
 
 ```csharp
@@ -36,8 +36,8 @@ Player.OpenOptions = new MediaOpenOptions
 Player.PresentationMode = MediaVideoPresentationMode.GpuComposition;
 ```
 
-- `Automatic` 在 Windows 支持硬件解码时自动选择 `GpuComposition`，否则选择 `SoftwareBitmap`。
-- 若 `HardwarePreferred` 在运行时回退软解，自适应输出会将只读属性 `EffectivePresentationMode` 更新为 `SoftwareBitmap`；可通过 `IsHardwareVideoDecodingActive` 与 `VideoDecoderDiagnostics` 获取实时诊断信息。
+- `Automatic` 在 Windows 支持硬件解码时自动选择 `GpuComposition`，否则选择 `SoftwareBitmap`；显式指定 `NativeSurface` 或 `GpuComposition` 但条件不满足时不会抛异常，而是按 `NativeSurface → GpuComposition → SoftwareBitmap` 优雅降级并更新 `EffectivePresentationMode` 与 `PresentationDiagnostics`。
+- 若 `HardwarePreferred` 在运行时回退软解或硬件呈现连续失败，协调器会自动降级并更新 `EffectivePresentationMode` 与 `PresentationDiagnostics`；可通过 `IsHardwareVideoDecodingActive` 与 `VideoDecoderDiagnostics` 获取实时诊断信息。
 - `FrameReceived` 会在激活输出投递托管帧时触发，并隔离各个订阅方的异常以免相互阻塞。
 
 底层 Win32 窗口与 D3D11 视频处理资源复用自共享包 `FrameFlux.Rendering.Windows`；完整使用说明请参阅 [docs/USER_GUIDE.md](../../docs/USER_GUIDE.md)。

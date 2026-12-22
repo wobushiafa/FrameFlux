@@ -435,10 +435,11 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
 | --- | --- | --- | --- |
 | `Automatic`（默认） | 平台 GPU 呈现可用且非 `SoftwareOnly` 时选 `GpuComposition`，否则选 `SoftwareBitmap` | 是 | 绝大多数应用的推荐默认值 |
 | `GpuComposition` | Windows：D3D11 共享纹理（WPF `D3DImage` / Avalonia ANGLE 直接合成）；Linux：EGLImage + VAAPI DMA-BUF；Android：`SurfaceTexture` + `GL_TEXTURE_EXTERNAL_OES` | **是** | 硬件零拷贝且需要在视频上方叠加控制条、字幕、识别框等 UI 元素 |
-| `NativeSurface` | Windows：子 HWND + DXGI SwapChain；Linux：X11 子窗口 + 独立 EGL Surface；Android：`SurfaceView` | **否**（受原生窗口 Airspace 限制，存在浮层时会拒绝显式 `NativeSurface`） | 追求最低合成开销、无上层 UI 遮挡的纯画面展示 |
+| `NativeSurface` | Windows：子 HWND + DXGI SwapChain；Linux：X11 子窗口 + 独立 EGL Surface；Android：`SurfaceView` | **条件支持**（桌面端 Windows / 合成器 X11 下由内部透明跟随浮窗承载并支持空区穿透；Android / Wayland / 无合成器 / 非顶层窗体环境下自动降级回退至 `GpuComposition` → `SoftwareBitmap`，不抛异常） | 追求最低合成开销的画面展示（注意：浮窗模式下 `Overlay` 脱离主逻辑树，适合独立控制条与 OSD） |
 | `SoftwareBitmap` | CPU 内存 `Bgra32` 写入 `WriteableBitmap` | **是** | 无 GPU / 远程桌面 / 强制要求软解与便携截图的场景 |
 
-- **运行时容灾**：在 `Automatic` 或 `HardwarePreferred` 策略下，连续 3 次硬件呈现失败会自动降级（`NativeSurface → GpuComposition → SoftwareBitmap`），可通过只读属性 `EffectivePresentationMode`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics` 实时观察实际生效路径。
+- **启动期与运行时自动容灾**：显式指定 `NativeSurface` 或 `GpuComposition` 时采用“优先 + 优雅降级”策略——若平台后端未注册、配置为 `SoftwareOnly` 或当前宿主不支持原生透明浮窗（如 Android、Wayland/XWayland、无合成器 X11 或未挂载到顶层 `Window`），会自动按 `NativeSurface → GpuComposition → SoftwareBitmap` 降级而不抛出异常阻断渲染；运行时连续 3 次硬件呈现失败也会沿同一链路降级。可通过只读属性 `EffectivePresentationMode`、`PresentationDiagnostics`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics` 实时观察实际生效路径与回退原因。
+- **`NativeSurface` 浮窗资源与绑定边界**：透明跟随浮窗仅在实际进入 `NativeSurface` 且存在浮层时按需创建，切离 `NativeSurface`、清空 `Overlay` 或调用 `StopAsync()` 时会立即销毁浮窗（零残留 HWND/显存）；最小化、祖先隐藏或替换浮层时仅隐藏复用。由于浮窗是独立顶层 `Window`，经由 `DataContext` 的标准 MVVM 绑定、事件回调、`StaticResource` 与 `Application` 级全局样式/资源均正常工作，但请避免在 `Overlay` 内使用 `ElementName` / `#Name`、`FindAncestor` / `$parent[...]` 或局部窗体 `DynamicResource`；多路分屏（如 9/16 路监控墙）或需圆角/应用内遮罩弹窗场景建议保持默认 `Automatic`（`GpuComposition`）。
 
 ### 7.2 WPF（`FrameFlux.Wpf.MediaView`）
 
@@ -456,7 +457,7 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
                   Stretch="Uniform"
                   Volume="1.0"
                   IsMuted="False">
-        <!-- 仅 GpuComposition / SoftwareBitmap 下可叠加 WPF 浮层 -->
+        <!-- GpuComposition / SoftwareBitmap 内联合成；NativeSurface 在 Windows 桌面窗体内由内部透明浮窗承载 -->
         <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12"
                 Background="#88000000" CornerRadius="6" Padding="8,4">
             <TextBlock Text="LIVE" Foreground="White" />
@@ -467,7 +468,7 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
 
 **常用属性、事件与方法**：
 - 依赖属性：`Source`、`OpenOptions`、`PresentationMode`、`PlayerFactory`（**必填**）、`AutoPlay`（默认 `true`）、`KeepPlaybackAlive`（默认 `false`，控件卸载时自动停止）、`Volume`（`0..1`，双向绑定）、`IsMuted`（双向绑定）、`Stretch`（默认 `Uniform`）。
-- 只读状态属性：`State`、`LastError`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`；CLR 属性：`Position`、`Duration`、`Capabilities`、`PlaybackRate`。
+- 只读状态属性：`State`、`LastError`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`、`PresentationDiagnostics`；CLR 属性：`Position`、`Duration`、`Capabilities`、`PlaybackRate`。
 - 事件：`PlaybackStateChanged`、`PlaybackError`（均自动切回 UI 线程）、`FrameReceived`（各订阅方异常隔离）。
 - 方法：`StartAsync`、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法）。
 
@@ -580,10 +581,11 @@ MediaSnapshot? snapshot = await player.CaptureSnapshotAsync();
    - 确认已引用对应平台的 `FrameFlux.FFmpeg.NativeAssets.*` 包，或已调用 `FFmpegHelper.RegisterFFmpeg("<目录>")`；
    - 确认目录内 `avutil`、`swresample`、`swscale`、`avcodec`、`avformat`、`avfilter` 6 个库齐全且属于同一 FFmpeg 主版本（6/7/8/9），不可混放不同版本；
    - Linux 应用请在进程启动入口第一时间调用 `FFmpegHelper.RegisterFFmpeg()`。
-2. **显式指定 `NativeSurface` 或 `GpuComposition` 时抛出异常**：
-   - `NativeSurface` 不允许与浮层（WPF 子元素 / Avalonia `Overlay`）同时使用；
+2. **显式指定 `NativeSurface` 或 `GpuComposition` 但实际未生效（出现回退）**：
+   - 控件不会因呈现模式冲突抛异常阻断播放，而是自动按 `NativeSurface → GpuComposition → SoftwareBitmap` 优雅降级，请查看只读属性 `EffectivePresentationMode` 与 `PresentationDiagnostics` 获取具体回退原因；
    - Avalonia 端需先在 `AppBuilder` 中注册 `UseFrameFluxWindows()` / `UseFrameFluxLinux()` / `UseFrameFluxAndroid()`；
-   - `DecodingPolicy` 设为 `SoftwareOnly` 时不支持显式 GPU 呈现模式。
+   - `DecodingPolicy` 设为 `SoftwareOnly` 时会自动回退到 `SoftwareBitmap`；
+   - 在 Android、Wayland/XWayland、无合成器 X11 或未挂载至顶层 `Window` 的宿主中使用 `NativeSurface` + 浮层时，会自动回退至 `GpuComposition`（再回退 `SoftwareBitmap`）。
 3. **Linux VAAPI 硬件解码未生效**：
    - 确认宿主机已安装 `libva`（>= 2.14）、`libva-drm`、`libdrm` 及对应显卡 VAAPI 驱动，且当前用户对 `/dev/dri/renderD*` 具备访问权限；查看 `player.Diagnostics.VideoDecoderDiagnostics` 获取实际回退原因。
 4. **`CaptureSnapshotAsync()` 返回 `null`**：

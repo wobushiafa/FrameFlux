@@ -1,23 +1,42 @@
 namespace FrameFlux.Presentation;
 
 internal readonly record struct MediaPresentationPlan(
+    MediaVideoPresentationMode RequestedMode,
     MediaVideoPresentationMode EffectiveMode,
     bool UsesNativeSurface,
-    bool UsesGpuComposition);
+    bool UsesGpuComposition,
+    bool UsesNativeOverlayHost,
+    bool IsFallback,
+    string Diagnostics);
 
 internal static class MediaPresentationPolicy
 {
+    internal const string DefaultDiagnostics = "Not started";
+
     internal static bool RequiresOverlayReconfiguration(
         MediaVideoPresentationMode requestedMode,
-        MediaVideoPresentationMode? effectiveMode) =>
-        requestedMode == MediaVideoPresentationMode.NativeSurface ||
-        effectiveMode == MediaVideoPresentationMode.NativeSurface;
+        MediaVideoPresentationMode? effectiveMode,
+        bool nativeOverlaySupported = false)
+    {
+        if (nativeOverlaySupported)
+        {
+            return requestedMode == MediaVideoPresentationMode.NativeSurface &&
+                   effectiveMode is not null &&
+                   effectiveMode != MediaVideoPresentationMode.NativeSurface;
+        }
+
+        return requestedMode == MediaVideoPresentationMode.NativeSurface ||
+               effectiveMode == MediaVideoPresentationMode.NativeSurface;
+    }
 
     internal static MediaPresentationPlan Resolve(
         MediaVideoPresentationMode requestedMode,
         MediaOpenOptions options,
-        bool platformGpuPresentationAvailable,
-        bool hasOverlay)
+        bool gpuCompositionAvailable,
+        bool nativeSurfaceAvailable,
+        bool hasOverlay,
+        bool nativeOverlaySupported = false,
+        string? nativeOverlayUnavailableReason = null)
     {
         RuntimeCompat.NotNull(options, nameof(options));
         options.Validate();
@@ -29,32 +48,130 @@ internal static class MediaPresentationPolicy
                 "Unsupported presentation mode.");
         }
 
-        if (hasOverlay && requestedMode == MediaVideoPresentationMode.NativeSurface)
-        {
-            throw new InvalidOperationException(
-                "Overlay content requires SoftwareBitmap or GpuComposition presentation.");
-        }
+        var softwareOnly =
+            options.Video.DecodingPolicy == MediaVideoDecodingPolicy.SoftwareOnly;
+        var canUseGpuComposition = gpuCompositionAvailable && !softwareOnly;
+        var canUseNativeSurface = nativeSurfaceAvailable && !softwareOnly;
 
-        var gpuPresentationAvailable =
-            platformGpuPresentationAvailable &&
-            options.Video.DecodingPolicy != MediaVideoDecodingPolicy.SoftwareOnly;
-        if (!gpuPresentationAvailable &&
-            requestedMode is MediaVideoPresentationMode.NativeSurface or
-                MediaVideoPresentationMode.GpuComposition)
+        switch (requestedMode)
         {
-            throw new InvalidOperationException(
-                "The requested GPU presentation mode requires an available platform backend and hardware-capable decoding.");
-        }
+            case MediaVideoPresentationMode.SoftwareBitmap:
+                return new MediaPresentationPlan(
+                    RequestedMode: requestedMode,
+                    EffectiveMode: MediaVideoPresentationMode.SoftwareBitmap,
+                    UsesNativeSurface: false,
+                    UsesGpuComposition: false,
+                    UsesNativeOverlayHost: false,
+                    IsFallback: false,
+                    Diagnostics: "SoftwareBitmap");
 
-        var effectiveMode = requestedMode == MediaVideoPresentationMode.Automatic
-            ? gpuPresentationAvailable
-                ? MediaVideoPresentationMode.GpuComposition
-                : MediaVideoPresentationMode.SoftwareBitmap
-            : requestedMode;
-        return new MediaPresentationPlan(
-            effectiveMode,
-            effectiveMode == MediaVideoPresentationMode.NativeSurface,
-            effectiveMode == MediaVideoPresentationMode.GpuComposition);
+            case MediaVideoPresentationMode.Automatic:
+                if (canUseGpuComposition)
+                {
+                    return new MediaPresentationPlan(
+                        RequestedMode: requestedMode,
+                        EffectiveMode: MediaVideoPresentationMode.GpuComposition,
+                        UsesNativeSurface: false,
+                        UsesGpuComposition: true,
+                        UsesNativeOverlayHost: false,
+                        IsFallback: false,
+                        Diagnostics: "Automatic -> GpuComposition");
+                }
+
+                var autoReason = softwareOnly
+                    ? "SoftwareOnly decoding"
+                    : "GPU composition unavailable";
+                return new MediaPresentationPlan(
+                    RequestedMode: requestedMode,
+                    EffectiveMode: MediaVideoPresentationMode.SoftwareBitmap,
+                    UsesNativeSurface: false,
+                    UsesGpuComposition: false,
+                    UsesNativeOverlayHost: false,
+                    IsFallback: false,
+                    Diagnostics: $"Automatic -> SoftwareBitmap ({autoReason})");
+
+            case MediaVideoPresentationMode.GpuComposition:
+                if (canUseGpuComposition)
+                {
+                    return new MediaPresentationPlan(
+                        RequestedMode: requestedMode,
+                        EffectiveMode: MediaVideoPresentationMode.GpuComposition,
+                        UsesNativeSurface: false,
+                        UsesGpuComposition: true,
+                        UsesNativeOverlayHost: false,
+                        IsFallback: false,
+                        Diagnostics: "GpuComposition");
+                }
+
+                var gpuReason = softwareOnly
+                    ? "SoftwareOnly decoding"
+                    : "GPU composition unavailable";
+                return new MediaPresentationPlan(
+                    RequestedMode: requestedMode,
+                    EffectiveMode: MediaVideoPresentationMode.SoftwareBitmap,
+                    UsesNativeSurface: false,
+                    UsesGpuComposition: false,
+                    UsesNativeOverlayHost: false,
+                    IsFallback: true,
+                    Diagnostics: $"GpuComposition -> SoftwareBitmap ({gpuReason})");
+
+            case MediaVideoPresentationMode.NativeSurface:
+                if (canUseNativeSurface && (!hasOverlay || nativeOverlaySupported))
+                {
+                    var usesNativeOverlayHost = hasOverlay && nativeOverlaySupported;
+                    return new MediaPresentationPlan(
+                        RequestedMode: requestedMode,
+                        EffectiveMode: MediaVideoPresentationMode.NativeSurface,
+                        UsesNativeSurface: true,
+                        UsesGpuComposition: false,
+                        UsesNativeOverlayHost: usesNativeOverlayHost,
+                        IsFallback: false,
+                        Diagnostics: usesNativeOverlayHost
+                            ? "NativeSurface (Overlay window active)"
+                            : "NativeSurface");
+                }
+
+                var primaryReason = !nativeSurfaceAvailable
+                    ? "Native surface unavailable"
+                    : softwareOnly
+                        ? "SoftwareOnly decoding"
+                        : string.IsNullOrWhiteSpace(nativeOverlayUnavailableReason)
+                            ? "Native overlay unsupported"
+                            : nativeOverlayUnavailableReason;
+
+                if (canUseGpuComposition)
+                {
+                    return new MediaPresentationPlan(
+                        RequestedMode: requestedMode,
+                        EffectiveMode: MediaVideoPresentationMode.GpuComposition,
+                        UsesNativeSurface: false,
+                        UsesGpuComposition: true,
+                        UsesNativeOverlayHost: false,
+                        IsFallback: true,
+                        Diagnostics: $"NativeSurface -> GpuComposition ({primaryReason})");
+                }
+
+                var softwareReason = softwareOnly
+                    ? "SoftwareOnly decoding"
+                    : !nativeSurfaceAvailable && !gpuCompositionAvailable
+                        ? "Native surface and GPU composition unavailable"
+                        : $"{primaryReason}; GPU composition unavailable";
+
+                return new MediaPresentationPlan(
+                    RequestedMode: requestedMode,
+                    EffectiveMode: MediaVideoPresentationMode.SoftwareBitmap,
+                    UsesNativeSurface: false,
+                    UsesGpuComposition: false,
+                    UsesNativeOverlayHost: false,
+                    IsFallback: true,
+                    Diagnostics: $"NativeSurface -> SoftwareBitmap ({softwareReason})");
+
+            default:
+                throw new ArgumentOutOfRangeException(
+                    nameof(requestedMode),
+                    requestedMode,
+                    "Unsupported presentation mode.");
+        }
     }
 }
 

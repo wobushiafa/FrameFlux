@@ -62,6 +62,11 @@ public sealed class MediaView : Control, IAsyncDisposable
             nameof(EffectivePresentationMode),
             view => view.EffectivePresentationMode);
 
+    public static readonly DirectProperty<MediaView, string> PresentationDiagnosticsProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, string>(
+            nameof(PresentationDiagnostics),
+            view => view.PresentationDiagnostics);
+
     private readonly MediaPlaybackController _playback = new();
     private readonly DispatcherTimer _diagnosticsTimer = new()
     {
@@ -75,6 +80,7 @@ public sealed class MediaView : Control, IAsyncDisposable
     private bool _isHardwareVideoDecodingActive;
     private string _videoDecoderDiagnostics = "Not started";
     private MediaVideoPresentationMode? _effectivePresentationMode;
+    private string _presentationDiagnostics = MediaPresentationPolicy.DefaultDiagnostics;
     private bool _hasOverlay;
     private bool _attached;
     private bool _disposed;
@@ -83,9 +89,12 @@ public sealed class MediaView : Control, IAsyncDisposable
     {
         _diagnosticsTimer.Tick += (_, _) => RefreshDiagnostics();
         _presentation = new MediaPresentationCoordinator(
+            this,
             mode => EffectivePresentationMode = mode,
+            diagnostics => PresentationDiagnostics = diagnostics,
             OnPresentationFailed,
-            RefreshDiagnostics);
+            RefreshDiagnostics,
+            OnNativeOverlayUnavailable);
         _playback.StateChanged += OnPlayerStateChanged;
         _playback.Error += OnPlayerError;
         _presentation.SetStretch(Stretch);
@@ -204,6 +213,15 @@ public sealed class MediaView : Control, IAsyncDisposable
             value);
     }
 
+    public string PresentationDiagnostics
+    {
+        get => _presentationDiagnostics;
+        private set => SetAndRaise(
+            PresentationDiagnosticsProperty,
+            ref _presentationDiagnostics,
+            value);
+    }
+
     public event EventHandler<MediaPlaybackStateChangedEventArgs>? PlaybackStateChanged;
 
     public event EventHandler<MediaPlaybackErrorEventArgs>? PlaybackError;
@@ -278,6 +296,7 @@ public sealed class MediaView : Control, IAsyncDisposable
     {
         base.OnAttachedToVisualTree(e);
         _attached = true;
+        _presentation.OnAttachedToVisualTree();
         if (AutoPlay && Source is not null)
         {
             _ = StartSafelyAsync();
@@ -287,6 +306,7 @@ public sealed class MediaView : Control, IAsyncDisposable
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _attached = false;
+        _presentation.OnDetachedFromVisualTree();
         if (!KeepPlaybackAlive)
         {
             _ = StopSafelyAsync();
@@ -336,7 +356,8 @@ public sealed class MediaView : Control, IAsyncDisposable
             if (overlayPresenceChanged &&
                 MediaPresentationPolicy.RequiresOverlayReconfiguration(
                     PresentationMode,
-                    EffectivePresentationMode) &&
+                    EffectivePresentationMode,
+                    _presentation.IsNativeOverlaySupported) &&
                 _attached &&
                 (AutoPlay || _playback.HasPlayer))
             {
@@ -456,6 +477,16 @@ public sealed class MediaView : Control, IAsyncDisposable
         {
             _ = RestartForPresentationFallbackAsync();
         }
+    }
+
+    private void OnNativeOverlayUnavailable()
+    {
+        if (_disposed || !_attached || (!AutoPlay && !_playback.HasPlayer))
+        {
+            return;
+        }
+
+        ScheduleRestart();
     }
 
     private void SetState(MediaPlaybackState state)

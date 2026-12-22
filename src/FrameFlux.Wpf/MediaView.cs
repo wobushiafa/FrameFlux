@@ -42,6 +42,13 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
             typeof(MediaView),
             new FrameworkPropertyMetadata(null));
 
+    private static readonly DependencyPropertyKey PresentationDiagnosticsPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(PresentationDiagnostics),
+            typeof(string),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(MediaPresentationPolicy.DefaultDiagnostics));
+
     public static readonly DependencyProperty SourceProperty =
         DependencyProperty.Register(
             nameof(Source),
@@ -131,6 +138,9 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
     public static readonly DependencyProperty EffectivePresentationModeProperty =
         EffectivePresentationModePropertyKey.DependencyProperty;
 
+    public static readonly DependencyProperty PresentationDiagnosticsProperty =
+        PresentationDiagnosticsPropertyKey.DependencyProperty;
+
     private readonly MediaPlaybackController _playback = new();
     private readonly MediaPresentationCoordinator _presentation;
     private EventHandler<MediaVideoFrame>? _frameReceived;
@@ -156,8 +166,10 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         _presentation = new MediaPresentationCoordinator(
             this,
             mode => SetValue(EffectivePresentationModePropertyKey, mode),
+            diagnostics => SetValue(PresentationDiagnosticsPropertyKey, diagnostics),
             OnPresentationFailed,
-            RefreshDiagnostics);
+            RefreshDiagnostics,
+            OnNativeOverlayUnavailable);
         _presentation.SetStretch(Stretch);
         _hasOverlayChildren = _presentation.HasOverlayChildren();
         _presentationReady = true;
@@ -240,6 +252,8 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
 
     public MediaVideoPresentationMode? EffectivePresentationMode =>
         (MediaVideoPresentationMode?)GetValue(EffectivePresentationModeProperty);
+
+    public string PresentationDiagnostics => (string)GetValue(PresentationDiagnosticsProperty);
 
     public event EventHandler<MediaPlaybackStateChangedEventArgs>? PlaybackStateChanged;
 
@@ -355,11 +369,12 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         DependencyObject visualRemoved)
     {
         base.OnVisualChildrenChanged(visualAdded, visualRemoved);
-        if (!_presentationReady || _disposed)
+        if (!_presentationReady || _disposed || _presentation.IsReparentingOverlays)
         {
             return;
         }
 
+        _presentation.SyncOverlayChildren();
         var hasOverlayChildren = _presentation.HasOverlayChildren();
         if (_hasOverlayChildren == hasOverlayChildren)
         {
@@ -367,13 +382,14 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         }
 
         _hasOverlayChildren = hasOverlayChildren;
-        _presentation.ClearSoftwareFallback();
         if (_isLoaded &&
             MediaPresentationPolicy.RequiresOverlayReconfiguration(
                 PresentationMode,
-                EffectivePresentationMode) &&
+                EffectivePresentationMode,
+                _presentation.IsNativeOverlaySupported) &&
             (AutoPlay || _playback.HasPlayer))
         {
+            _presentation.ClearSoftwareFallback();
             ScheduleRestart();
         }
     }
@@ -426,6 +442,7 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
     private void OnLoaded(object sender, RoutedEventArgs args)
     {
         _isLoaded = true;
+        _presentation.OnLoaded();
         if (AutoPlay && Source is not null)
         {
             _ = StartSafelyAsync();
@@ -435,6 +452,7 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
     private void OnUnloaded(object sender, RoutedEventArgs args)
     {
         _isLoaded = false;
+        _presentation.OnUnloaded();
         if (!KeepPlaybackAlive)
         {
             _ = StopSafelyAsync();
@@ -580,6 +598,16 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         {
             _ = RestartForPresentationFallbackAsync();
         }
+    }
+
+    private void OnNativeOverlayUnavailable()
+    {
+        if (_disposed || !_isLoaded || (!AutoPlay && !_playback.HasPlayer))
+        {
+            return;
+        }
+
+        ScheduleRestart();
     }
 
     private async Task RestartForPresentationFallbackAsync()

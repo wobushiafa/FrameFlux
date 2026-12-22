@@ -17,8 +17,16 @@ public sealed partial class MainView : UserControl
     private static readonly IMediaPlayerFactory CapturePlayerFactory = new CaptureMediaPlayerFactory();
     private static readonly IBrush IdleBrush = new SolidColorBrush(Color.Parse("#6B7280"));
     private static readonly IBrush ActiveBrush = new SolidColorBrush(Color.Parse("#22C55E"));
+    private static readonly IBrush AccentBrush = new SolidColorBrush(Color.Parse("#3B82F6"));
     private static readonly IBrush BusyBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
     private static readonly IBrush ErrorBrush = new SolidColorBrush(Color.Parse("#EF4444"));
+    private static readonly Stretch[] StretchCycle =
+    [
+        Stretch.Uniform,
+        Stretch.UniformToFill,
+        Stretch.Fill,
+        Stretch.None
+    ];
     private bool _configuringPlaybackModes;
     private string? _temporaryMediaPath;
 
@@ -363,31 +371,6 @@ public sealed partial class MainView : UserControl
             return;
         }
 
-        var requiresGpuFrames = presentationMode is
-            MediaVideoPresentationMode.NativeSurface or
-            MediaVideoPresentationMode.GpuComposition;
-        if (sender == HardwareModeComboBox &&
-            decodingPolicy == MediaVideoDecodingPolicy.SoftwareOnly &&
-            requiresGpuFrames)
-        {
-            presentationMode = MediaVideoPresentationMode.SoftwareBitmap;
-            _configuringPlaybackModes = true;
-            RenderModeComboBox.SelectedItem = presentationMode;
-            _configuringPlaybackModes = false;
-        }
-        else if (sender == RenderModeComboBox &&
-                 decodingPolicy == MediaVideoDecodingPolicy.SoftwareOnly &&
-                 requiresGpuFrames)
-        {
-            decodingPolicy = MediaVideoDecodingPolicy.HardwareRequired;
-            _configuringPlaybackModes = true;
-            HardwareModeComboBox.SelectedItem = decodingPolicy;
-            _configuringPlaybackModes = false;
-        }
-
-        Player.Overlay = presentationMode == MediaVideoPresentationMode.NativeSurface
-            ? null
-            : VideoOverlay;
         Player.OpenOptions = Player.OpenOptions with
         {
             Video = Player.OpenOptions.Video with { DecodingPolicy = decodingPolicy }
@@ -409,11 +392,35 @@ public sealed partial class MainView : UserControl
         RefreshPlaybackStatus(e.NewState, brush);
     }
 
+    private void OverlayCheckBox_OnIsCheckedChanged(object? sender, RoutedEventArgs e)
+    {
+        if (Player is null || VideoOverlay is null)
+        {
+            return;
+        }
+
+        Player.Overlay = OverlayCheckBox.IsChecked == true ? VideoOverlay : null;
+    }
+
+    private void OverlayMuteButton_OnClick(object? sender, RoutedEventArgs e) =>
+        Player.IsMuted = !Player.IsMuted;
+
+    private void OverlayStretchButton_OnClick(object? sender, RoutedEventArgs e)
+    {
+        var currentIndex = Array.IndexOf(StretchCycle, Player.Stretch);
+        var nextStretch = StretchCycle[(currentIndex + 1) % StretchCycle.Length];
+        Player.Stretch = nextStretch;
+        OverlayStretchButton.Content = nextStretch.ToString();
+    }
+
     private void Player_OnPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.Property == MediaView.IsHardwareVideoDecodingActiveProperty ||
             e.Property == MediaView.VideoDecoderDiagnosticsProperty ||
-            e.Property == MediaView.EffectivePresentationModeProperty)
+            e.Property == MediaView.EffectivePresentationModeProperty ||
+            e.Property == MediaView.PresentationDiagnosticsProperty ||
+            e.Property == MediaView.IsMutedProperty ||
+            e.Property == MediaView.StretchProperty)
         {
             RefreshPlaybackStatus(Player.State, GetStateBrush(Player.State));
         }
@@ -430,10 +437,22 @@ public sealed partial class MainView : UserControl
 
     private void RefreshPlaybackStatus(MediaPlaybackState state, IBrush brush)
     {
-        var presentation = Player.EffectivePresentationMode?.ToString() ?? "none";
+        var presentation = Player.PresentationDiagnostics;
         SetStatus(
             $"{state} | Presentation: {presentation} | HW decode: {Player.IsHardwareVideoDecodingActive} | Decoder: {Player.VideoDecoderDiagnostics}",
             brush);
+        OverlayModeTextBlock.Text = Player.EffectivePresentationMode is null
+            ? $"{state} · Overlay Ready"
+            : presentation;
+        OverlayModeIndicator.Background = Player.EffectivePresentationMode switch
+        {
+            MediaVideoPresentationMode.NativeSurface => ActiveBrush,
+            MediaVideoPresentationMode.GpuComposition => AccentBrush,
+            MediaVideoPresentationMode.SoftwareBitmap => BusyBrush,
+            _ => IdleBrush
+        };
+        OverlayMuteButton.Content = Player.IsMuted ? "Unmute" : "Mute";
+        OverlayStretchButton.Content = Player.Stretch.ToString();
     }
 
     private static IBrush GetStateBrush(MediaPlaybackState state) => state switch

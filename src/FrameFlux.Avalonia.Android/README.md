@@ -18,6 +18,6 @@ protected override AppBuilder CustomizeAppBuilder(AppBuilder builder) =>
 Player.PresentationMode = MediaVideoPresentationMode.NativeSurface;
 ```
 
-- `NativeSurface` 要求独占会话与支持硬件解码的配置；由于 `SurfaceView` 在 Avalonia 视觉树之外由 Android 系统独立合成，因此不支持 `Overlay` 浮层、透明度、任意变换或圆角裁剪，下拉框/菜单/弹窗等控件可能被视频遮挡。需要 UI 叠加时请使用 `GpuComposition`。
+- 由于 Android 的 `SurfaceView` 在 Avalonia 视觉树之外由系统独立合成且不支持桌面多窗口透明浮窗，在 `NativeSurface` 下设置 `Overlay` 时控件不会抛异常，而是自动优雅降级回退至 `GpuComposition`（`SurfaceTexture` 零拷贝）并在 `EffectivePresentationMode` 与 `PresentationDiagnostics` 中报告回退原因；纯画面展示（无 `Overlay`）时 `NativeSurface` 正常生效，但下拉框/菜单/弹窗等控件仍可能被视频遮挡。
 - 若 MediaCodec 运行期间原生 Surface 被销毁，呈现会自动切换至 `GpuComposition` 重启；若 GPU 呈现再次失败则回退至 `SoftwareBitmap`。
 - 最终 Android 应用需引用 `FrameFlux.FFmpeg.NativeAssets.Android` 以按 ABI 打包 FFmpeg 共享库。

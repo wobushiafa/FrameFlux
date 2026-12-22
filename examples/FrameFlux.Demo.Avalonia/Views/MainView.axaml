@@ -71,6 +71,13 @@
                   SelectionChanged="PlaybackMode_OnSelectionChanged"
                   AutomationProperties.Name="Render mode" />
       </StackPanel>
+      <CheckBox x:Name="OverlayCheckBox"
+                Margin="0,0,16,0"
+                VerticalAlignment="Center"
+                Content="HUD Overlay"
+                IsChecked="True"
+                IsCheckedChanged="OverlayCheckBox_OnIsCheckedChanged"
+                AutomationProperties.Name="Toggle HUD overlay" />
       <StackPanel x:Name="UsbCapturePanel"
                   Margin="0,6,0,0"
                   Orientation="Horizontal"
@@ -109,30 +116,98 @@
                            PlaybackStateChanged="Player_OnPlaybackStateChanged"
                            Stretch="Uniform">
         <frameFlux:MediaView.Overlay>
-          <Border x:Name="VideoOverlay"
-                  Margin="12"
-                  Padding="8,4"
-                  HorizontalAlignment="Right"
-                  VerticalAlignment="Top"
-                  Background="#B30B0D0F"
-                  CornerRadius="3"
-                  IsHitTestVisible="False">
-            <StackPanel Orientation="Horizontal"
-                        Spacing="6">
-              <Border x:Name="SourceKindIndicator"
-                      Width="7"
-                      Height="7"
-                      VerticalAlignment="Center"
-                      Background="#EF4444"
-                      CornerRadius="4" />
-              <TextBlock x:Name="SourceKindTextBlock"
-                         VerticalAlignment="Center"
-                         FontSize="12"
-                         FontWeight="SemiBold"
-                         Foreground="White"
-                         Text="LIVE" />
-            </StackPanel>
-          </Border>
+          <Grid x:Name="VideoOverlay"
+                Background="{x:Null}">
+            <!-- Top-left presentation HUD (click-through OSD) -->
+            <Border Margin="12"
+                    Padding="10,5"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Background="#CC0B0D12"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="14"
+                    IsHitTestVisible="False">
+              <StackPanel Orientation="Horizontal"
+                          Spacing="7">
+                <Border x:Name="OverlayModeIndicator"
+                        Width="8"
+                        Height="8"
+                        VerticalAlignment="Center"
+                        Background="#6B7280"
+                        CornerRadius="4" />
+                <TextBlock x:Name="OverlayModeTextBlock"
+                           VerticalAlignment="Center"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="#F3F4F6"
+                           Text="Idle · Overlay Ready" />
+              </StackPanel>
+            </Border>
+
+            <!-- Top-right source badge (click-through OSD) -->
+            <Border Margin="12"
+                    Padding="10,5"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Background="#CC0B0D12"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="14"
+                    IsHitTestVisible="False">
+              <StackPanel Orientation="Horizontal"
+                          Spacing="6">
+                <Border x:Name="SourceKindIndicator"
+                        Width="7"
+                        Height="7"
+                        VerticalAlignment="Center"
+                        Background="#EF4444"
+                        CornerRadius="4" />
+                <TextBlock x:Name="SourceKindTextBlock"
+                           VerticalAlignment="Center"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="White"
+                           Text="LIVE" />
+              </StackPanel>
+            </Border>
+
+            <!-- Bottom floating interactive control bar (clickable even on NativeSurface) -->
+            <Border Margin="14"
+                    Padding="10,6"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Bottom"
+                    Background="#CC0B0D12"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="22">
+              <StackPanel Orientation="Horizontal"
+                          Spacing="8">
+                <Button x:Name="OverlayPlayPauseButton"
+                        Classes="overlay-btn"
+                        Content="Play"
+                        Click="StartButton_OnClick"
+                        AutomationProperties.Name="Overlay play or pause" />
+                <Button x:Name="OverlayMuteButton"
+                        Classes="overlay-btn"
+                        Content="Mute"
+                        Click="OverlayMuteButton_OnClick"
+                        AutomationProperties.Name="Overlay mute toggle" />
+                <Button x:Name="OverlayStretchButton"
+                        Classes="overlay-btn"
+                        Content="Uniform"
+                        Click="OverlayStretchButton_OnClick"
+                        AutomationProperties.Name="Overlay stretch mode" />
+                <TextBlock x:Name="OverlayTimeTextBlock"
+                           Margin="4,0,4,0"
+                           VerticalAlignment="Center"
+                           FontFamily="Consolas"
+                           FontSize="12"
+                           Foreground="#D1D5DB"
+                           Text="00:00 / 00:00" />
+              </StackPanel>
+            </Border>
+          </Grid>
         </frameFlux:MediaView.Overlay>
       </frameFlux:MediaView>
     </Border>

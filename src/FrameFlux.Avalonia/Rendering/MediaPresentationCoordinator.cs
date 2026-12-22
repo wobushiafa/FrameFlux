@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Media;
 using FrameFlux.Presentation;
@@ -7,24 +8,38 @@ namespace FrameFlux.Avalonia;
 internal sealed class MediaPresentationCoordinator : IAsyncDisposable
 {
     private readonly Action<MediaVideoPresentationMode?> _modeChanged;
+    private readonly Action<string> _diagnosticsChanged;
     private readonly Action<MediaPresentationFailure> _presentationFailed;
     private readonly Action _framePresented;
+    private readonly Action _nativeOverlayUnavailable;
     private readonly SoftwareBitmapMediaOutput _softwareOutput = new();
     private readonly IAvaloniaPlatformMediaOutput? _gpuOutput;
     private readonly Func<IAvaloniaPlatformMediaOutput?>? _nativeOutputFactory;
+    private readonly NativeOverlayWindowHost _nativeOverlayHost;
     private IAvaloniaPlatformMediaOutput? _nativeOutput;
     private Control? _overlay;
+    private MediaVideoPresentationMode _configuredRequestedMode = MediaVideoPresentationMode.Automatic;
+    private MediaVideoPresentationMode? _effectiveMode;
     private MediaVideoPresentationMode? _presentationFallbackMode;
+    private string? _presentationFallbackReason;
     private bool _disposed;
 
     internal MediaPresentationCoordinator(
+        Control hostView,
         Action<MediaVideoPresentationMode?> modeChanged,
+        Action<string> diagnosticsChanged,
         Action<MediaPresentationFailure> presentationFailed,
-        Action framePresented)
+        Action framePresented,
+        Action nativeOverlayUnavailable)
     {
         _modeChanged = modeChanged;
+        _diagnosticsChanged = diagnosticsChanged;
         _presentationFailed = presentationFailed;
         _framePresented = framePresented;
+        _nativeOverlayUnavailable = nativeOverlayUnavailable;
+        _nativeOverlayHost = new NativeOverlayWindowHost(
+            hostView,
+            OnNativeOverlayTransparencyUnavailable);
         Surface = new Grid();
         _softwareOutput.FramePresented += OnSoftwareFramePresented;
         Surface.Children.Add(_softwareOutput);
@@ -38,39 +53,56 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             _gpuOutput.PresentationFailed += OnPlatformPresentationFailed;
             Surface.Children.Add(_gpuOutput.Surface);
         }
-
     }
 
     internal Grid Surface { get; }
+
+    internal bool IsNativeOverlaySupported => _nativeOverlayHost.CanHost(out _);
 
     internal IMediaVideoOutput Configure(
         MediaOpenOptions options,
         MediaVideoPresentationMode requestedMode,
         Stretch stretch)
     {
-        var presentationMode = _presentationFallbackMode ?? requestedMode;
-        var platformGpuPresentationAvailable =
-            presentationMode == MediaVideoPresentationMode.NativeSurface
-                ? _nativeOutputFactory is not null
-                : _gpuOutput is not null;
+        _configuredRequestedMode = requestedMode;
+        var effectiveRequest = _presentationFallbackMode ?? requestedMode;
+        var nativeOverlaySupported = _nativeOverlayHost.CanHost(out var nativeOverlayUnavailableReason);
         var plan = MediaPresentationPolicy.Resolve(
-            presentationMode,
+            effectiveRequest,
             options,
-            platformGpuPresentationAvailable,
-            _overlay is not null);
+            gpuCompositionAvailable: _gpuOutput is not null,
+            nativeSurfaceAvailable: _nativeOutputFactory is not null,
+            hasOverlay: _overlay is not null,
+            nativeOverlaySupported: nativeOverlaySupported,
+            nativeOverlayUnavailableReason: nativeOverlayUnavailableReason);
+
+        var diagnostics = _presentationFallbackMode is not null && _presentationFallbackReason is not null
+            ? $"{requestedMode} -> {plan.EffectiveMode} ({_presentationFallbackReason})"
+            : plan.Diagnostics;
+
+        if (plan.IsFallback || _presentationFallbackMode is not null)
+        {
+            Trace.TraceWarning("FrameFlux Avalonia presentation fallback: {0}", diagnostics);
+        }
+
         if (plan.UsesNativeSurface)
         {
             EnsureNativeOutput();
         }
+
         SetStretch(stretch);
         if (_gpuOutput is not null)
         {
             _gpuOutput.Surface.IsVisible = plan.UsesGpuComposition;
         }
+
         if (_nativeOutput is not null)
         {
             _nativeOutput.Surface.IsVisible = plan.UsesNativeSurface;
         }
+
+        ApplyOverlayPlacement(useNativeOverlayHost: plan.UsesNativeOverlayHost);
+
         var primaryOutput = plan.UsesNativeSurface
             ? (IMediaVideoOutput)_nativeOutput!
             : plan.UsesGpuComposition
@@ -81,7 +113,7 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             : primaryOutput;
         _softwareOutput.IsVisible =
             !plan.UsesNativeSurface && !plan.UsesGpuComposition;
-        _modeChanged(plan.EffectiveMode);
+        UpdatePresentationState(plan.EffectiveMode, diagnostics);
         return output;
     }
 
@@ -92,6 +124,7 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
         {
             _gpuOutput.Stretch = stretch;
         }
+
         if (_nativeOutput is not null)
         {
             _nativeOutput.Stretch = stretch;
@@ -100,35 +133,77 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
 
     internal void SetOverlay(Control? overlay)
     {
-        if (_overlay is not null)
+        if (ReferenceEquals(_overlay, overlay))
         {
-            Surface.Children.Remove(_overlay);
+            return;
+        }
+
+        if (_effectiveMode == MediaVideoPresentationMode.NativeSurface &&
+            overlay is not null &&
+            _nativeOverlayHost.CanHost(out _))
+        {
+            if (_overlay is not null && Surface.Children.Remove(_overlay))
+            {
+                NativeOverlayWindowHost.FlushTopLevelLayout(TopLevel.GetTopLevel(Surface));
+            }
+
+            _overlay = overlay;
+            _nativeOverlayHost.Activate(_overlay);
+            _diagnosticsChanged("NativeSurface (Overlay window active)");
+            return;
+        }
+
+        if (_nativeOverlayHost.IsActive)
+        {
+            _nativeOverlayHost.Deactivate();
+        }
+
+        if (_overlay is not null && Surface.Children.Remove(_overlay))
+        {
+            NativeOverlayWindowHost.FlushTopLevelLayout(TopLevel.GetTopLevel(Surface));
         }
 
         _overlay = overlay;
+        if (_effectiveMode == MediaVideoPresentationMode.NativeSurface && _overlay is null)
+        {
+            _diagnosticsChanged("NativeSurface");
+            return;
+        }
+
         if (_overlay is not null)
         {
             Surface.Children.Add(_overlay);
         }
     }
 
-    internal void ClearSoftwareFallback() => _presentationFallbackMode = null;
+    internal void OnAttachedToVisualTree() => _nativeOverlayHost.OnAttachedToVisualTree();
+
+    internal void OnDetachedFromVisualTree() => _nativeOverlayHost.OnDetachedFromVisualTree();
+
+    internal void ClearSoftwareFallback()
+    {
+        _presentationFallbackMode = null;
+        _presentationFallbackReason = null;
+    }
 
     internal void Reset()
     {
+        ApplyOverlayPlacement(useNativeOverlayHost: false);
         _softwareOutput.Clear();
         _gpuOutput?.Clear();
         if (_gpuOutput is not null)
         {
             _gpuOutput.Surface.IsVisible = false;
         }
+
         _nativeOutput?.Clear();
         if (_nativeOutput is not null)
         {
             _nativeOutput.Surface.IsVisible = false;
         }
+
         _softwareOutput.IsVisible = true;
-        _modeChanged(null);
+        UpdatePresentationState(null, MediaPresentationPolicy.DefaultDiagnostics);
     }
 
     internal async ValueTask ReleaseResourcesAsync()
@@ -137,10 +212,12 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
         {
             await _gpuOutput.ReleaseResourcesAsync();
         }
+
         if (_nativeOutput is not null)
         {
             await _nativeOutput.ReleaseResourcesAsync();
         }
+
         Reset();
     }
 
@@ -152,6 +229,8 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
         }
 
         _disposed = true;
+        ApplyOverlayPlacement(useNativeOverlayHost: false);
+        _nativeOverlayHost.Dispose();
         _softwareOutput.FramePresented -= OnSoftwareFramePresented;
         _softwareOutput.Dispose();
         if (_gpuOutput is not null)
@@ -160,11 +239,36 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             _gpuOutput.PresentationFailed -= OnPlatformPresentationFailed;
             await _gpuOutput.DisposeAsync();
         }
+
         if (_nativeOutput is not null)
         {
             _nativeOutput.FramePresented -= OnNativeFramePresented;
             _nativeOutput.PresentationFailed -= OnPlatformPresentationFailed;
             await _nativeOutput.DisposeAsync();
+        }
+    }
+
+    private void ApplyOverlayPlacement(bool useNativeOverlayHost)
+    {
+        if (useNativeOverlayHost && _overlay is not null)
+        {
+            if (Surface.Children.Remove(_overlay))
+            {
+                NativeOverlayWindowHost.FlushTopLevelLayout(TopLevel.GetTopLevel(Surface));
+            }
+
+            _nativeOverlayHost.Activate(_overlay);
+            return;
+        }
+
+        if (_nativeOverlayHost.IsActive)
+        {
+            _nativeOverlayHost.Deactivate();
+        }
+
+        if (_overlay is not null && !Surface.Children.Contains(_overlay))
+        {
+            Surface.Children.Add(_overlay);
         }
     }
 
@@ -181,7 +285,16 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
         nativeOutput.Surface.IsVisible = false;
         nativeOutput.FramePresented += OnNativeFramePresented;
         nativeOutput.PresentationFailed += OnPlatformPresentationFailed;
-        Surface.Children.Add(nativeOutput.Surface);
+        var overlayIndex = _overlay is not null ? Surface.Children.IndexOf(_overlay) : -1;
+        if (overlayIndex >= 0)
+        {
+            Surface.Children.Insert(overlayIndex, nativeOutput.Surface);
+        }
+        else
+        {
+            Surface.Children.Add(nativeOutput.Surface);
+        }
+
         _nativeOutput = nativeOutput;
     }
 
@@ -195,17 +308,23 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             return;
         }
 
+        ApplyOverlayPlacement(useNativeOverlayHost: false);
         if (_gpuOutput?.Surface.IsVisible == true)
         {
             _gpuOutput.Clear();
             _gpuOutput.Surface.IsVisible = false;
         }
+
         if (_nativeOutput is not null)
         {
             _nativeOutput.Surface.IsVisible = false;
         }
+
         _softwareOutput.IsVisible = true;
-        _modeChanged(MediaVideoPresentationMode.SoftwareBitmap);
+        var diagnostics = _configuredRequestedMode == MediaVideoPresentationMode.SoftwareBitmap
+            ? "SoftwareBitmap"
+            : $"{_configuredRequestedMode} -> SoftwareBitmap (Decoder delivered software frames)";
+        UpdatePresentationState(MediaVideoPresentationMode.SoftwareBitmap, diagnostics);
     }
 
     private void OnGpuFramePresented(object? sender, EventArgs args)
@@ -218,16 +337,25 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             return;
         }
 
+        ApplyOverlayPlacement(useNativeOverlayHost: false);
         if (_nativeOutput is not null)
         {
             _nativeOutput.Surface.IsVisible = false;
         }
+
         _softwareOutput.IsVisible = false;
         if (_gpuOutput is not null)
         {
             _gpuOutput.Surface.IsVisible = true;
         }
-        _modeChanged(MediaVideoPresentationMode.GpuComposition);
+
+        var diagnostics = _configuredRequestedMode switch
+        {
+            MediaVideoPresentationMode.Automatic => "Automatic -> GpuComposition",
+            MediaVideoPresentationMode.GpuComposition => "GpuComposition",
+            _ => $"{_configuredRequestedMode} -> GpuComposition"
+        };
+        UpdatePresentationState(MediaVideoPresentationMode.GpuComposition, diagnostics);
     }
 
     private void OnNativeFramePresented(object? sender, EventArgs args)
@@ -244,12 +372,29 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
         {
             _gpuOutput.Surface.IsVisible = false;
         }
+
         _softwareOutput.IsVisible = false;
         if (_nativeOutput is not null)
         {
             _nativeOutput.Surface.IsVisible = true;
         }
-        _modeChanged(MediaVideoPresentationMode.NativeSurface);
+
+        var useOverlayWindow = _overlay is not null && _nativeOverlayHost.CanHost(out _);
+        ApplyOverlayPlacement(useNativeOverlayHost: useOverlayWindow);
+        UpdatePresentationState(
+            MediaVideoPresentationMode.NativeSurface,
+            useOverlayWindow ? "NativeSurface (Overlay window active)" : "NativeSurface");
+    }
+
+    private void OnNativeOverlayTransparencyUnavailable(string reason)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        ApplyOverlayPlacement(useNativeOverlayHost: false);
+        _nativeOverlayUnavailable();
     }
 
     private void OnPlatformPresentationFailed(
@@ -258,11 +403,24 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
     {
         if (failure.RequiresSoftwareFallback)
         {
+            var failedNativeSurface = ReferenceEquals(sender, _nativeOutput);
             _presentationFallbackMode = MediaPresentationFallbackPolicy.Resolve(
-                ReferenceEquals(sender, _nativeOutput),
+                failedNativeSurface,
                 _gpuOutput is not null);
+            _presentationFallbackReason = failedNativeSurface
+                ? $"Runtime NativeSurface failure: {failure.Exception.Message}"
+                : $"Runtime GpuComposition failure: {failure.Exception.Message}";
         }
 
         _presentationFailed(failure);
+    }
+
+    private void UpdatePresentationState(
+        MediaVideoPresentationMode? mode,
+        string diagnostics)
+    {
+        _effectiveMode = mode;
+        _modeChanged(mode);
+        _diagnosticsChanged(diagnostics);
     }
 }

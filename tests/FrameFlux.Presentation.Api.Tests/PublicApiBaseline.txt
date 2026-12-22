@@ -10,6 +10,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   field Avalonia.StyledProperty<FrameFlux.MediaOpenOptions> OpenOptionsProperty
   field Avalonia.StyledProperty<Avalonia.Controls.Control?> OverlayProperty
   field Avalonia.StyledProperty<FrameFlux.IMediaPlayerFactory?> PlayerFactoryProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.String> PresentationDiagnosticsProperty
   field Avalonia.StyledProperty<FrameFlux.MediaVideoPresentationMode> PresentationModeProperty
   field Avalonia.StyledProperty<FrameFlux.MediaSource?> SourceProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaPlaybackState> StateProperty
@@ -29,6 +30,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   property System.Double PlaybackRate { get; set; }
   property FrameFlux.IMediaPlayerFactory? PlayerFactory { get; set; }
   property System.TimeSpan Position { get; }
+  property System.String PresentationDiagnostics { get; }
   property FrameFlux.MediaVideoPresentationMode PresentationMode { get; set; }
   property FrameFlux.MediaSource? Source { get; set; }
   property FrameFlux.MediaPlaybackState State { get; }
@@ -64,6 +66,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   field System.Windows.DependencyProperty LastErrorProperty
   field System.Windows.DependencyProperty OpenOptionsProperty
   field System.Windows.DependencyProperty PlayerFactoryProperty
+  field System.Windows.DependencyProperty PresentationDiagnosticsProperty
   field System.Windows.DependencyProperty PresentationModeProperty
   field System.Windows.DependencyProperty SourceProperty
   field System.Windows.DependencyProperty StateProperty
@@ -82,6 +85,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   property System.Double PlaybackRate { get; set; }
   property FrameFlux.IMediaPlayerFactory? PlayerFactory { get; set; }
   property System.TimeSpan Position { get; }
+  property System.String PresentationDiagnostics { get; }
   property FrameFlux.MediaVideoPresentationMode PresentationMode { get; set; }
   property FrameFlux.MediaSource? Source { get; set; }
   property FrameFlux.MediaPlaybackState State { get; }

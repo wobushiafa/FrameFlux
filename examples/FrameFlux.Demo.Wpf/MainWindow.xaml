@@ -7,6 +7,42 @@
         Height="600"
         MinWidth="640"
         MinHeight="420">
+    <Window.Resources>
+        <Style x:Key="OverlayHudButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="12,4" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Background" Value="#26FFFFFF" />
+            <Setter Property="BorderBrush" Value="#38FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="RootBorder"
+                                Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="14">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RootBorder" Property="Background" Value="#48FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="RootBorder" Property="Background" Value="#662563EB" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -89,6 +125,13 @@
                           Width="150"
                           SelectionChanged="PlaybackMode_SelectionChanged" />
             </StackPanel>
+            <CheckBox x:Name="OverlayCheckBox"
+                      Margin="0,0,16,0"
+                      VerticalAlignment="Center"
+                      Content="HUD Overlay"
+                      IsChecked="True"
+                      Checked="OverlayCheckBox_Changed"
+                      Unchecked="OverlayCheckBox_Changed" />
             <StackPanel Margin="0,6,0,0"
                         Orientation="Horizontal">
                 <TextBlock Margin="0,0,8,0"
@@ -126,31 +169,98 @@
                                  PlaybackError="Player_PlaybackError"
                                  PlaybackStateChanged="Player_PlaybackStateChanged"
                                  Stretch="Uniform">
-                <Border x:Name="VideoOverlay"
-                        Margin="12"
-                        Padding="8,4"
-                        HorizontalAlignment="Right"
-                        VerticalAlignment="Top"
-                        Panel.ZIndex="10"
-                        Background="#B30B0D0F"
-                        CornerRadius="3"
-                        IsHitTestVisible="False">
-                    <StackPanel Orientation="Horizontal">
-                        <Border x:Name="SourceKindIndicator"
-                                Width="7"
-                                Height="7"
-                                Margin="0,0,6,0"
-                                VerticalAlignment="Center"
-                                Background="#EF4444"
-                                CornerRadius="4" />
-                        <TextBlock x:Name="SourceKindTextBlock"
-                                   VerticalAlignment="Center"
-                                   FontSize="12"
-                                   FontWeight="SemiBold"
-                                   Foreground="White"
-                                   Text="LIVE" />
-                    </StackPanel>
-                </Border>
+                <Grid x:Name="VideoOverlay"
+                      Panel.ZIndex="10"
+                      Background="{x:Null}">
+                    <!-- Top-left presentation HUD (click-through OSD) -->
+                    <Border Margin="12"
+                            Padding="10,5"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Top"
+                            Background="#CC0B0D12"
+                            BorderBrush="#33FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            IsHitTestVisible="False">
+                        <StackPanel Orientation="Horizontal">
+                            <Border x:Name="OverlayModeIndicator"
+                                    Width="8"
+                                    Height="8"
+                                    Margin="0,0,7,0"
+                                    VerticalAlignment="Center"
+                                    Background="#6B7280"
+                                    CornerRadius="4" />
+                            <TextBlock x:Name="OverlayModeTextBlock"
+                                       VerticalAlignment="Center"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F3F4F6"
+                                       Text="Idle · Overlay Ready" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Top-right source badge (click-through OSD) -->
+                    <Border Margin="12"
+                            Padding="10,5"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            Background="#CC0B0D12"
+                            BorderBrush="#33FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            IsHitTestVisible="False">
+                        <StackPanel Orientation="Horizontal">
+                            <Border x:Name="SourceKindIndicator"
+                                    Width="7"
+                                    Height="7"
+                                    Margin="0,0,6,0"
+                                    VerticalAlignment="Center"
+                                    Background="#EF4444"
+                                    CornerRadius="4" />
+                            <TextBlock x:Name="SourceKindTextBlock"
+                                       VerticalAlignment="Center"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="White"
+                                       Text="LIVE" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Bottom floating interactive control bar (clickable even on NativeSurface) -->
+                    <Border Margin="14"
+                            Padding="10,6"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Bottom"
+                            Background="#CC0B0D12"
+                            BorderBrush="#38FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="20">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="OverlayPlayPauseButton"
+                                    Margin="0,0,8,0"
+                                    Content="Play"
+                                    Style="{StaticResource OverlayHudButtonStyle}"
+                                    Click="StartButton_Click" />
+                            <Button x:Name="OverlayMuteButton"
+                                    Margin="0,0,8,0"
+                                    Content="Mute"
+                                    Style="{StaticResource OverlayHudButtonStyle}"
+                                    Click="OverlayMuteButton_Click" />
+                            <Button x:Name="OverlayStretchButton"
+                                    Margin="0,0,10,0"
+                                    Content="Uniform"
+                                    Style="{StaticResource OverlayHudButtonStyle}"
+                                    Click="OverlayStretchButton_Click" />
+                            <TextBlock x:Name="OverlayTimeTextBlock"
+                                       Margin="0,0,4,0"
+                                       VerticalAlignment="Center"
+                                       FontFamily="Consolas"
+                                       FontSize="12"
+                                       Foreground="#D1D5DB"
+                                       Text="00:00 / 00:00" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </frameFlux:MediaView>
         </Border>
         <Grid Grid.Row="3" Margin="0,0,0,10">

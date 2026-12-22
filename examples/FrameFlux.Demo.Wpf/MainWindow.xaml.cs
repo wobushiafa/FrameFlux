@@ -24,9 +24,28 @@ public partial class MainWindow : Window
         public override string ToString() => Label;
     }
 
+    private static readonly System.Windows.Media.Stretch[] StretchCycle =
+    [
+        System.Windows.Media.Stretch.Uniform,
+        System.Windows.Media.Stretch.UniformToFill,
+        System.Windows.Media.Stretch.Fill,
+        System.Windows.Media.Stretch.None
+    ];
+    private static readonly System.Windows.Media.Brush IdleIndicatorBrush =
+        new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x6B, 0x72, 0x80));
+    private static readonly System.Windows.Media.Brush NativeIndicatorBrush =
+        new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x22, 0xC5, 0x5E));
+    private static readonly System.Windows.Media.Brush GpuIndicatorBrush =
+        new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3B, 0x82, 0xF6));
+    private static readonly System.Windows.Media.Brush SoftwareIndicatorBrush =
+        new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF5, 0x9E, 0x0B));
+
     private bool _configuringPlaybackModes;
     private readonly DependencyPropertyDescriptor _hardwareDiagnosticsDescriptor;
     private readonly DependencyPropertyDescriptor _decoderDiagnosticsDescriptor;
+    private readonly DependencyPropertyDescriptor _presentationDiagnosticsDescriptor;
+    private readonly DependencyPropertyDescriptor _isMutedDescriptor;
+    private readonly DependencyPropertyDescriptor _stretchDescriptor;
 
     public MainWindow()
     {
@@ -41,8 +60,20 @@ public partial class MainWindow : Window
         _decoderDiagnosticsDescriptor = DependencyPropertyDescriptor.FromProperty(
             FrameFlux.Wpf.MediaView.VideoDecoderDiagnosticsProperty,
             typeof(FrameFlux.Wpf.MediaView))!;
+        _presentationDiagnosticsDescriptor = DependencyPropertyDescriptor.FromProperty(
+            FrameFlux.Wpf.MediaView.PresentationDiagnosticsProperty,
+            typeof(FrameFlux.Wpf.MediaView))!;
+        _isMutedDescriptor = DependencyPropertyDescriptor.FromProperty(
+            FrameFlux.Wpf.MediaView.IsMutedProperty,
+            typeof(FrameFlux.Wpf.MediaView))!;
+        _stretchDescriptor = DependencyPropertyDescriptor.FromProperty(
+            FrameFlux.Wpf.MediaView.StretchProperty,
+            typeof(FrameFlux.Wpf.MediaView))!;
         _hardwareDiagnosticsDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
         _decoderDiagnosticsDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
+        _presentationDiagnosticsDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
+        _isMutedDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
+        _stretchDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
         var options = new MediaOpenOptions
         {
             Network = new MediaNetworkOptions
@@ -297,46 +328,32 @@ public partial class MainWindow : Window
             return;
         }
 
-        var requiresGpuFrames = presentationMode is
-            MediaVideoPresentationMode.NativeSurface or
-            MediaVideoPresentationMode.GpuComposition;
-        if (sender == HardwareModeComboBox &&
-            decodingPolicy == MediaVideoDecodingPolicy.SoftwareOnly &&
-            requiresGpuFrames)
-        {
-            presentationMode = MediaVideoPresentationMode.SoftwareBitmap;
-            _configuringPlaybackModes = true;
-            RenderModeComboBox.SelectedItem = presentationMode;
-            _configuringPlaybackModes = false;
-        }
-        else if (sender == RenderModeComboBox &&
-                 decodingPolicy == MediaVideoDecodingPolicy.SoftwareOnly &&
-                 requiresGpuFrames)
-        {
-            decodingPolicy = MediaVideoDecodingPolicy.HardwareRequired;
-            _configuringPlaybackModes = true;
-            HardwareModeComboBox.SelectedItem = decodingPolicy;
-            _configuringPlaybackModes = false;
-        }
-
-        var overlayAttached = Player.Children.Contains(VideoOverlay);
-        if (presentationMode == MediaVideoPresentationMode.NativeSurface)
-        {
-            if (overlayAttached)
-            {
-                Player.Children.Remove(VideoOverlay);
-            }
-        }
-        else if (!overlayAttached)
-        {
-            Player.Children.Add(VideoOverlay);
-        }
-
         Player.OpenOptions = Player.OpenOptions with
         {
             Video = Player.OpenOptions.Video with { DecodingPolicy = decodingPolicy }
         };
         Player.PresentationMode = presentationMode;
+    }
+
+    private void OverlayCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (VideoOverlay is null)
+        {
+            return;
+        }
+
+        VideoOverlay.Visibility = OverlayCheckBox.IsChecked == true
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void OverlayMuteButton_Click(object sender, RoutedEventArgs e) =>
+        Player.IsMuted = !Player.IsMuted;
+
+    private void OverlayStretchButton_Click(object sender, RoutedEventArgs e)
+    {
+        var currentIndex = Array.IndexOf(StretchCycle, Player.Stretch);
+        Player.Stretch = StretchCycle[(currentIndex + 1) % StretchCycle.Length];
     }
 
     private void Player_PlaybackStateChanged(object? sender, MediaPlaybackStateChangedEventArgs eventArgs) =>
@@ -345,9 +362,24 @@ public partial class MainWindow : Window
     private void Player_DiagnosticsChanged(object? sender, EventArgs eventArgs) =>
         RefreshPlaybackStatus(Player.State);
 
-    private void RefreshPlaybackStatus(MediaPlaybackState state) =>
+    private void RefreshPlaybackStatus(MediaPlaybackState state)
+    {
+        var presentation = Player.PresentationDiagnostics;
         StatusTextBlock.Text =
-            $"State: {state} | Presentation: {Player.EffectivePresentationMode?.ToString() ?? "none"} | HW decode: {Player.IsHardwareVideoDecodingActive} | Decoder: {Player.VideoDecoderDiagnostics}";
+            $"State: {state} | Presentation: {presentation} | HW decode: {Player.IsHardwareVideoDecodingActive} | Decoder: {Player.VideoDecoderDiagnostics}";
+        OverlayModeTextBlock.Text = Player.EffectivePresentationMode is null
+            ? $"{state} · Overlay Ready"
+            : presentation;
+        OverlayModeIndicator.Background = Player.EffectivePresentationMode switch
+        {
+            MediaVideoPresentationMode.NativeSurface => NativeIndicatorBrush,
+            MediaVideoPresentationMode.GpuComposition => GpuIndicatorBrush,
+            MediaVideoPresentationMode.SoftwareBitmap => SoftwareIndicatorBrush,
+            _ => IdleIndicatorBrush
+        };
+        OverlayMuteButton.Content = Player.IsMuted ? "Unmute" : "Mute";
+        OverlayStretchButton.Content = Player.Stretch.ToString();
+    }
 
     private void Player_PlaybackError(object? sender, MediaPlaybackErrorEventArgs eventArgs) =>
         StatusTextBlock.Text = $"{eventArgs.Error.Code}: {eventArgs.Error.Message}";
@@ -357,6 +389,9 @@ public partial class MainWindow : Window
         base.OnClosed(e);
         _hardwareDiagnosticsDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
         _decoderDiagnosticsDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
+        _presentationDiagnosticsDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
+        _isMutedDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
+        _stretchDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
         await Player.DisposeAsync();
     }
 }

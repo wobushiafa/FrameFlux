@@ -87,8 +87,11 @@ public sealed partial class MainView
 
         var position = Player.Position;
         var duration = Player.Duration ?? TimeSpan.Zero;
-        PositionTextBlock.Text = FormatTime(position);
-        DurationTextBlock.Text = FormatTime(duration);
+        var positionText = FormatTime(position);
+        var durationText = FormatTime(duration);
+        PositionTextBlock.Text = positionText;
+        DurationTextBlock.Text = durationText;
+        OverlayTimeTextBlock.Text = $"{positionText} / {durationText}";
         PositionSlider.IsEnabled = Player.Capabilities.CanSeek;
         PlaybackRateComboBox.IsEnabled = Player.Capabilities.CanChangePlaybackRate;
         PositionSlider.Maximum = Math.Max(1d, duration.TotalSeconds);
@@ -96,9 +99,11 @@ public sealed partial class MainView
         {
             PositionSlider.Value = Math.Clamp(position.TotalSeconds, 0d, PositionSlider.Maximum);
         }
-        StartButton.Content = Player.State == MediaPlaybackState.Playing
+        var actionLabel = Player.State == MediaPlaybackState.Playing
             ? Player.Capabilities.CanPause ? "Pause" : "Playing"
             : "Play";
+        StartButton.Content = actionLabel;
+        OverlayPlayPauseButton.Content = actionLabel;
     }
 
     private static TimeSpan GetTimelineRefreshInterval(double playbackRate)
