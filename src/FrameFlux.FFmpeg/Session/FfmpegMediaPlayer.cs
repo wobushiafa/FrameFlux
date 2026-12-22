@@ -112,6 +112,34 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
         }
     }
 
+    public bool IsRecording
+    {
+        get
+        {
+            IFfmpegMediaSession? session;
+            lock (_sync)
+            {
+                session = _session;
+            }
+
+            return session?.IsRecording ?? false;
+        }
+    }
+
+    public MediaRecordingStatistics RecordingStatistics
+    {
+        get
+        {
+            IFfmpegMediaSession? session;
+            lock (_sync)
+            {
+                session = _session;
+            }
+
+            return session?.RecordingStatistics ?? MediaRecordingStatistics.Empty;
+        }
+    }
+
     public bool IsLooping
     {
         get
@@ -384,7 +412,10 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
                     CanSeek: isSeekable,
                     CanChangePlaybackRate: isSeekable,
                     CanCaptureSnapshots:
-                        resolvedOptions.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame);
+                        resolvedOptions.Video.SnapshotPolicy != MediaSnapshotPolicy.Disabled)
+                {
+                    CanRecord = true
+                };
                 _diagnostics = MediaDiagnostics.Empty;
                 _position = TimeSpan.Zero;
                 _duration = null;
@@ -648,6 +679,47 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
 
         var snapshot = await session.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
         return snapshot;
+    }
+
+    public ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        IFfmpegMediaSession? session;
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            session = _session;
+        }
+
+        if (session is null)
+        {
+            return RuntimeCompat.Failure(
+                new InvalidOperationException("Start playback before recording."));
+        }
+
+        return session.StartRecordingAsync(options, cancellationToken);
+    }
+
+    public ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        IFfmpegMediaSession? session;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return RuntimeCompat.Result(MediaRecordingStatistics.Empty);
+            }
+
+            session = _session;
+        }
+
+        return session is null
+            ? RuntimeCompat.Result(MediaRecordingStatistics.Empty)
+            : session.StopRecordingAsync(cancellationToken);
     }
 
     public ValueTask DisposeAsync()

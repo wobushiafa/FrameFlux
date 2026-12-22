@@ -17,6 +17,10 @@ internal interface IFfmpegMediaSession : IAsyncDisposable
 
     MediaStreamInfo StreamInfo => MediaStreamInfo.Empty;
 
+    bool IsRecording => false;
+
+    MediaRecordingStatistics RecordingStatistics => MediaRecordingStatistics.Empty;
+
     TimeSpan Position => TimeSpan.Zero;
 
     TimeSpan? Duration => null;
@@ -65,6 +69,15 @@ internal interface IFfmpegMediaSession : IAsyncDisposable
 
 
     ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default);
+
+    ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default) =>
+        RuntimeCompat.Failure(new NotSupportedException("This media session does not support recording."));
+
+    ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default) =>
+        RuntimeCompat.Result(MediaRecordingStatistics.Empty);
 }
 
 internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLeaseSource
@@ -240,6 +253,28 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             lock (_sync)
             {
                 return _client?.StreamInfo ?? MediaStreamInfo.Empty;
+            }
+        }
+    }
+
+    public bool IsRecording
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _client?.IsRecording ?? false;
+            }
+        }
+    }
+
+    public MediaRecordingStatistics RecordingStatistics
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _client?.RecordingStatistics ?? MediaRecordingStatistics.Empty;
             }
         }
     }
@@ -572,16 +607,17 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
     public async ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Task<MediaSnapshot?>? waitTask = null;
+        TaskCompletionSource<MediaSnapshot?>? waitTcs = null;
         FfmpegPlaybackClient? client = null;
         lock (_sync)
         {
-            if (_lastSnapshot is { } cached)
+            if (Options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame &&
+                _lastSnapshot is { } cached)
             {
                 return cached with { Data = cached.Data.ToArray() };
             }
 
-            if (Options.Video.SnapshotPolicy != MediaSnapshotPolicy.KeepLatestFrame ||
+            if (Options.Video.SnapshotPolicy == MediaSnapshotPolicy.Disabled ||
                 _client is null ||
                 _state is not (MediaPlaybackState.Playing or MediaPlaybackState.Buffering))
             {
@@ -591,7 +627,7 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             client = _client;
             _pendingSnapshotTcs ??= new TaskCompletionSource<MediaSnapshot?>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            waitTask = _pendingSnapshotTcs.Task;
+            waitTcs = _pendingSnapshotTcs;
         }
 
         client.RequestSingleSnapshot();
@@ -599,13 +635,55 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
         timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(500));
         try
         {
-            var captured = await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            var captured = await waitTcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
             return captured is null ? null : captured with { Data = captured.Data.ToArray() };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            lock (_sync)
+            {
+                if (ReferenceEquals(_pendingSnapshotTcs, waitTcs))
+                {
+                    _pendingSnapshotTcs = null;
+                }
+            }
+
             return null;
         }
+    }
+
+    public ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        FfmpegPlaybackClient client;
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            client = _client ?? throw new InvalidOperationException(
+                "Start the media session before recording.");
+        }
+
+        client.StartRecording(options);
+        return default;
+    }
+
+    public ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        FfmpegPlaybackClient? client;
+        lock (_sync)
+        {
+            client = _client;
+        }
+
+        return RuntimeCompat.Result(
+            client?.StopRecording() ?? MediaRecordingStatistics.Empty);
     }
 
     public async ValueTask DisposeAsync()

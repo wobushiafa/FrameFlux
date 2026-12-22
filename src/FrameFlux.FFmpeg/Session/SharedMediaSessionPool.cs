@@ -92,6 +92,10 @@ internal sealed class SharedMediaSessionEntry : IAsyncDisposable
 
     internal MediaStreamInfo StreamInfo => _session.StreamInfo;
 
+    internal bool IsRecording => _session.IsRecording;
+
+    internal MediaRecordingStatistics RecordingStatistics => _session.RecordingStatistics;
+
     internal double Volume
     {
         get => _session.Volume;
@@ -237,6 +241,15 @@ internal sealed class SharedMediaSessionEntry : IAsyncDisposable
 
     internal ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken) =>
         _session.CaptureSnapshotAsync(cancellationToken);
+
+    internal ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken) =>
+        _session.StartRecordingAsync(options, cancellationToken);
+
+    internal ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken) =>
+        _session.StopRecordingAsync(cancellationToken);
 
     internal void OnManagedFrameSubscribersChanged(SharedMediaSessionLease lease)
     {
@@ -540,6 +553,13 @@ internal sealed class SharedMediaSessionLease : IFfmpegMediaSession
 
     public MediaStreamInfo StreamInfo => _entry.StreamInfo;
 
+    public bool IsRecording => Volatile.Read(ref _started) == 1 && _entry.IsRecording;
+
+    public MediaRecordingStatistics RecordingStatistics =>
+        Volatile.Read(ref _started) == 1
+            ? _entry.RecordingStatistics
+            : MediaRecordingStatistics.Empty;
+
     internal IMediaVideoOutput? VideoOutput => _videoOutput;
 
     internal bool HasVideoOutput => _videoOutput is not null;
@@ -672,6 +692,25 @@ internal sealed class SharedMediaSessionLease : IFfmpegMediaSession
         return Volatile.Read(ref _started) == 1
             ? _entry.CaptureSnapshotAsync(cancellationToken)
             : RuntimeCompat.Result<MediaSnapshot?>(null);
+    }
+
+    public ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return Volatile.Read(ref _started) == 1
+            ? _entry.StartRecordingAsync(options, cancellationToken)
+            : RuntimeCompat.Failure(new InvalidOperationException("Start playback before recording."));
+    }
+
+    public ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return Volatile.Read(ref _started) == 1
+            ? _entry.StopRecordingAsync(cancellationToken)
+            : RuntimeCompat.Result(MediaRecordingStatistics.Empty);
     }
 
     public async ValueTask DisposeAsync()

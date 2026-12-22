@@ -44,6 +44,8 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
     private double _audioPlaybackRate = 1d;
     private double? _nextAudioPresentationSeconds;
     private NetworkPacketPrefetchBuffer? _hlsPacketBuffer;
+    private readonly object _recordingSync = new();
+    private DirectFfmpegStreamRecorder? _recorder;
     private bool _cancelled;
     private bool _disposed;
     private bool _preserveHardwareFrames;
@@ -56,6 +58,54 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
     internal long LastHardwareTransferTicks => _hardwareDecoder?.LastTransferTicks ?? 0;
     internal bool HasAudio => _audioCodecContext != IntPtr.Zero;
     internal Action<bool>? BufferingChanged { get; set; }
+    internal bool IsRecording => Volatile.Read(ref _recorder)?.IsActive == true;
+    internal MediaRecordingStatistics RecordingStatistics =>
+        Volatile.Read(ref _recorder)?.GetStatistics() ?? MediaRecordingStatistics.Empty;
+
+    internal void StartRecording(MediaRecordingOptions options)
+    {
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        lock (_recordingSync)
+        {
+            RuntimeCompat.NotDisposed(_disposed, this);
+            if (_recorder is { IsActive: true })
+            {
+                throw new InvalidOperationException("Recording is already active for this session.");
+            }
+
+            if (_recorder is { } stale)
+            {
+                _recorder = null;
+                stale.Dispose();
+            }
+
+            var audioParams = _audioStream != IntPtr.Zero
+                ? FFmpegAbi.GetCodecParameters(_audioStream)
+                : IntPtr.Zero;
+            var recorder = new DirectFfmpegStreamRecorder(
+                _api,
+                options,
+                _codecParameters,
+                new NativeRational(_videoTimeBaseNumerator, _videoTimeBaseDenominator),
+                audioParams,
+                new NativeRational(_audioTimeBaseNumerator, _audioTimeBaseDenominator));
+            Volatile.Write(ref _recorder, recorder);
+        }
+    }
+
+    internal MediaRecordingStatistics StopRecording()
+    {
+        DirectFfmpegStreamRecorder? recorder;
+        lock (_recordingSync)
+        {
+            recorder = Interlocked.Exchange(ref _recorder, null);
+        }
+
+        return recorder is null
+            ? MediaRecordingStatistics.Empty
+            : recorder.Stop();
+    }
 
     internal int Open(in NativeFfmpegOptions options)
     {
@@ -372,9 +422,17 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             }
 
             var packet = bufferedPacket?.Pointer ?? _packet;
-            if (FFmpegAbi.GetPacketStreamIndex(packet) != _videoStreamIndex)
+            var packetStreamIndex = FFmpegAbi.GetPacketStreamIndex(packet);
+            var activeRecorder = Volatile.Read(ref _recorder);
+            if (activeRecorder is not null &&
+                (packetStreamIndex == _videoStreamIndex || packetStreamIndex == _audioStreamIndex))
             {
-                if (FFmpegAbi.GetPacketStreamIndex(packet) == _audioStreamIndex)
+                activeRecorder.TryEnqueuePacket(packet, isVideo: packetStreamIndex == _videoStreamIndex);
+            }
+
+            if (packetStreamIndex != _videoStreamIndex)
+            {
+                if (packetStreamIndex == _audioStreamIndex)
                 {
                     SendAudioPacket(packet);
                 }
@@ -590,6 +648,7 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
 
         _disposed = true;
         Cancel();
+        _ = StopRecording();
         _hlsPacketBuffer?.Dispose();
         _hlsPacketBuffer = null;
         _audioTempoFilter?.Dispose();
@@ -1327,6 +1386,31 @@ internal static class FFmpegAbi
         var ptsOffset = GetPacketPtsOffset();
         var dataOffset = ptsOffset + sizeof(long) * 2;
         return Marshal.ReadInt32(packet, dataOffset + IntPtr.Size + sizeof(int));
+    }
+
+    internal static void SetPacketStreamIndex(IntPtr packet, int streamIndex)
+    {
+        var ptsOffset = GetPacketPtsOffset();
+        var dataOffset = ptsOffset + sizeof(long) * 2;
+        Marshal.WriteInt32(packet, dataOffset + IntPtr.Size + sizeof(int), streamIndex);
+    }
+
+    internal static void SetPacketTimestamps(IntPtr packet, long pts, long dts)
+    {
+        var ptsOffset = GetPacketPtsOffset();
+        Marshal.WriteInt64(packet, ptsOffset, pts);
+        Marshal.WriteInt64(packet, ptsOffset + sizeof(long), dts);
+    }
+
+    internal static void SetPacketPosition(IntPtr packet, long position)
+    {
+        var ptsOffset = GetPacketPtsOffset();
+        var dataOffset = ptsOffset + sizeof(long) * 2;
+        var sizeOffset = dataOffset + IntPtr.Size;
+        var sideDataOffset = Align(sizeOffset + sizeof(int) * 3, IntPtr.Size);
+        var sideDataElemsOffset = sideDataOffset + IntPtr.Size;
+        var durationOffset = Align(sideDataElemsOffset + sizeof(int), NativeInt64Alignment);
+        Marshal.WriteInt64(packet, durationOffset + sizeof(long), position);
     }
 
     internal static NativePacketInfo ReadPacket(IntPtr packet)

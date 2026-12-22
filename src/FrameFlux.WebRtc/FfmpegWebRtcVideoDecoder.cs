@@ -83,6 +83,59 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
 
     internal static IntPtr NativeAvUtilHandle => IsSupported ? _avUtilHandle : IntPtr.Zero;
 
+    internal static bool TryLoadNativeFormatLibrary(out IntPtr handle)
+    {
+        handle = IntPtr.Zero;
+        if (!IsSupported)
+        {
+            return false;
+        }
+
+        var avformatNames = new[]
+        {
+            "avformat-63", "avformat-62", "avformat-61", "avformat-60", "avformat-59", "avformat",
+            "libavformat.so.63", "libavformat.so.62", "libavformat.so.61", "libavformat.so.60", "libavformat.so", "libavformat_neon.so"
+        };
+
+        var searchDirs = BuildNativeSearchDirectories();
+        foreach (var name in avformatNames)
+        {
+            foreach (var dir in searchDirs)
+            {
+                var file = Path.Combine(dir, OperatingSystem.IsWindows() ? $"{name}.dll" : name);
+                if (File.Exists(file) && NativeLibrary.TryLoad(file, out handle))
+                {
+                    return true;
+                }
+            }
+
+            if (NativeLibrary.TryLoad(name, typeof(FfmpegWebRtcVideoDecoder).Assembly, null, out handle))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<string> BuildNativeSearchDirectories()
+    {
+        var searchDirs = new List<string>
+        {
+            AppContext.BaseDirectory,
+            Path.Combine(AppContext.BaseDirectory, "runtimes", RuntimeCompat.RuntimeIdentifier, "native"),
+            Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native"),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\native\artifacts\runtimes\win-x64\native")),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\native\artifacts\runtimes\win-x64\native"))
+        };
+        if (_nativeLibraryDirectory is not null)
+        {
+            searchDirs.Insert(0, _nativeLibraryDirectory);
+        }
+
+        return searchDirs;
+    }
+
     /// <summary>Sets the native library directory before the first decoder is created or probed.</summary>
     public static void ConfigureNativeLibraryDirectory(string directory)
     {

@@ -75,6 +75,19 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 #endif
     private CancellationTokenSource? _keyFrameRequestCts;
     private readonly WebRtcRtpLossDetector _lossDetector;
+    private readonly object _recordingSync = new();
+    private WebRtcStreamRecorder? _recorder;
+    private MediaRecordingStatistics _lastRecordingStatistics = MediaRecordingStatistics.Empty;
+    private readonly object _transmitSync = new();
+    private IWebRtcAudioInput? _audioInput;
+    private bool _ownsAudioInput;
+    private IWebRtcAudioEncoder? _audioEncoder;
+    private bool _ownsAudioEncoder;
+    private volatile bool _isAudioTransmitting;
+    private WebRtcMediaDirection _effectiveAudioDirection = WebRtcMediaDirection.ReceiveOnly;
+    private WebRtcMediaDirection _effectiveVideoDirection = WebRtcMediaDirection.ReceiveOnly;
+    private AudioFormat? _negotiatedOutboundAudioFormat;
+    private VideoFormat? _negotiatedOutboundVideoFormat;
     private bool _disposed;
 
     /// <summary>
@@ -188,7 +201,50 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         CanPause: false,
         CanSeek: false,
         CanChangePlaybackRate: false,
-        CanCaptureSnapshots: true);
+        CanCaptureSnapshots: true)
+    {
+        CanRecord = true
+    };
+
+    public bool IsRecording
+    {
+        get
+        {
+            SharedWebRtcSessionLease? sharedLease;
+            lock (_sync)
+            {
+                sharedLease = _sharedLease;
+            }
+
+            return sharedLease is not null
+                ? sharedLease.Session.IsRecording
+                : Volatile.Read(ref _recorder)?.IsActive == true;
+        }
+    }
+
+    public MediaRecordingStatistics RecordingStatistics
+    {
+        get
+        {
+            SharedWebRtcSessionLease? sharedLease;
+            lock (_sync)
+            {
+                sharedLease = _sharedLease;
+            }
+
+            if (sharedLease is not null)
+            {
+                return sharedLease.Session.RecordingStatistics;
+            }
+
+            lock (_recordingSync)
+            {
+                return _recorder is { IsActive: true } active
+                    ? active.GetStatistics()
+                    : _lastRecordingStatistics;
+            }
+        }
+    }
 
     public MediaDiagnostics Diagnostics
     {
@@ -317,6 +373,67 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
     /// </summary>
     public bool IsHardwareAccelerated =>
         _sharedLease?.Session.IsHardwareAccelerated ?? _decoder.IsHardwareAccelerated;
+
+    /// <summary>
+    /// Gets a value indicating whether local microphone audio capture and outbound RTP transmission are active.
+    /// </summary>
+    public bool IsAudioTransmitting => _isAudioTransmitting;
+
+    /// <summary>
+    /// Gets the effective audio track direction negotiated for the current WebRTC session.
+    /// </summary>
+    public WebRtcMediaDirection EffectiveAudioDirection
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _effectiveAudioDirection;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the effective video track direction negotiated for the current WebRTC session.
+    /// </summary>
+    public WebRtcMediaDirection EffectiveVideoDirection
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _effectiveVideoDirection;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the negotiated outbound WebRTC audio format, if audio sending was negotiated.
+    /// </summary>
+    public AudioFormat? NegotiatedOutboundAudioFormat
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _negotiatedOutboundAudioFormat;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the negotiated outbound WebRTC video format, if video sending was negotiated.
+    /// </summary>
+    public VideoFormat? NegotiatedOutboundVideoFormat
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _negotiatedOutboundVideoFormat;
+            }
+        }
+    }
 
     public double PlaybackRate
     {
@@ -562,26 +679,42 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         MediaOpenOptions openOptions,
         CancellationToken cancellationToken)
     {
-        if (openOptions.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
-            (_decoder is DefaultWebRtcVideoDecoder ||
-             _decoder is FfmpegWebRtcVideoDecoder && !OperatingSystem.IsWindows()))
+        var resolvedEndpoint = WebRtcEndpointResolver.Resolve(source, _webrtcOptions);
+        var effectiveVideoDirection = _webrtcOptions.VideoDirection;
+        var effectiveAudioDirection = _webrtcOptions.AudioDirection;
+        if (resolvedEndpoint.Kind == WebRtcEndpointKind.Whip &&
+            effectiveVideoDirection == WebRtcMediaDirection.ReceiveOnly &&
+            effectiveAudioDirection == WebRtcMediaDirection.ReceiveOnly)
         {
-            throw new NotSupportedException("WebRTC hardware decoding is unavailable on this platform.");
+            effectiveVideoDirection = WebRtcMediaDirection.SendOnly;
+            effectiveAudioDirection = openOptions.Audio.IsEnabled
+                ? WebRtcMediaDirection.SendOnly
+                : WebRtcMediaDirection.ReceiveOnly;
         }
+
+        if (effectiveVideoDirection != WebRtcMediaDirection.SendOnly)
+        {
+            if (openOptions.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
+                (_decoder is DefaultWebRtcVideoDecoder ||
+                 _decoder is FfmpegWebRtcVideoDecoder && !OperatingSystem.IsWindows()))
+            {
+                throw new NotSupportedException("WebRTC hardware decoding is unavailable on this platform.");
+            }
 
 #if ANDROID
-        if (openOptions.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
-            _decoder is AndroidWebRtcVideoDecoder androidDecoder && !androidDecoder.CanUseSurface)
-        {
-            throw new NotSupportedException(
-                "Android WebRTC hardware decoding requires a Surface video output.");
-        }
+            if (openOptions.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
+                _decoder is AndroidWebRtcVideoDecoder androidDecoder && !androidDecoder.CanUseSurface)
+            {
+                throw new NotSupportedException(
+                    "Android WebRTC hardware decoding requires a Surface video output.");
+            }
 #endif
 
-        if (_decoder is DefaultWebRtcVideoDecoder)
-        {
-            throw new NotSupportedException(
-                "WebRTC video decoding requires loadable native FFmpeg libraries or a custom IWebRtcVideoDecoder.");
+            if (_decoder is DefaultWebRtcVideoDecoder)
+            {
+                throw new NotSupportedException(
+                    "WebRTC video decoding requires loadable native FFmpeg libraries or a custom IWebRtcVideoDecoder.");
+            }
         }
 
 #if !ANDROID
@@ -593,10 +726,13 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
         SetState(MediaPlaybackState.Opening);
 
-        var resolvedEndpoint = WebRtcEndpointResolver.Resolve(source, _webrtcOptions);
         lock (_sync)
         {
             _endpointKind = resolvedEndpoint.Kind;
+            _effectiveVideoDirection = effectiveVideoDirection;
+            _effectiveAudioDirection = effectiveAudioDirection;
+            _negotiatedOutboundAudioFormat = null;
+            _negotiatedOutboundVideoFormat = null;
         }
 
         var config = new RTCConfiguration
@@ -629,21 +765,26 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             _peerConnection = pc;
         }
 
-        // Configure video receive track
+        // Configure video track (RecvOnly by default; SendRecv / SendOnly when bidirectional or WHIP)
         var videoTrack = new MediaStreamTrack(
             _videoSink.GetVideoSinkFormats(),
-            MediaStreamStatusEnum.RecvOnly);
+            MapStreamDirection(effectiveVideoDirection));
         pc.addTrack(videoTrack);
-        if (_webrtcOptions.VideoRtpReorderTimeout > TimeSpan.Zero)
+        if (effectiveVideoDirection != WebRtcMediaDirection.SendOnly &&
+            _webrtcOptions.VideoRtpReorderTimeout > TimeSpan.Zero)
         {
             pc.VideoStream?.AddBuffer(_webrtcOptions.VideoRtpReorderTimeout);
         }
 
-        // Configure audio receive track if audio enabled
-        if (openOptions.Audio.IsEnabled)
+        // Configure audio track if audio reception or outbound audio transmission is enabled
+        if (openOptions.Audio.IsEnabled || effectiveAudioDirection != WebRtcMediaDirection.ReceiveOnly)
         {
             var audioFormats = new List<AudioFormat>();
-            if (_audioDecoder is not null && _audioDecoder.CanDecode(AudioCodecsEnum.OPUS))
+            var canDecodeOpus = _audioDecoder is not null && _audioDecoder.CanDecode(AudioCodecsEnum.OPUS);
+            var canEncodeOpus = effectiveAudioDirection != WebRtcMediaDirection.ReceiveOnly &&
+                                ((_webrtcOptions.AudioEncoder?.CanEncode(AudioCodecsEnum.OPUS) ?? false) ||
+                                 FfmpegWebRtcOpusAudioEncoder.IsSupported);
+            if (canDecodeOpus || canEncodeOpus)
             {
                 audioFormats.Add(new AudioFormat(
                     AudioCodecsEnum.OPUS,
@@ -658,9 +799,37 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
             var audioTrack = new MediaStreamTrack(
                 audioFormats,
-                MediaStreamStatusEnum.RecvOnly);
+                MapStreamDirection(effectiveAudioDirection));
             pc.addTrack(audioTrack);
         }
+
+        pc.OnAudioFormatsNegotiated += formats =>
+        {
+            if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration) ||
+                formats is null || formats.Count == 0)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                _negotiatedOutboundAudioFormat = formats[0];
+            }
+        };
+
+        pc.OnVideoFormatsNegotiated += formats =>
+        {
+            if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration) ||
+                formats is null || formats.Count == 0)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                _negotiatedOutboundVideoFormat = formats[0];
+            }
+        };
 
         // Subscribe to PeerConnection events
         pc.OnVideoFrameReceived += (ep, ts, payload, fmt) =>
@@ -755,6 +924,403 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
         // Negotiate SDP
         await NegotiateSdpAsync(pc, resolvedEndpoint, cancellationToken).ConfigureAwait(false);
+        CaptureNegotiatedOutboundFormats(pc);
+    }
+
+    private void CaptureNegotiatedOutboundFormats(RTCPeerConnection pc)
+    {
+        try
+        {
+            var audioFormat = pc.AudioStream?.GetSendingFormat();
+            var videoFormat = pc.VideoStream?.GetSendingFormat();
+            lock (_sync)
+            {
+                if (audioFormat is { } af && !af.IsEmpty())
+                {
+                    _negotiatedOutboundAudioFormat ??= af.ToAudioFormat();
+                }
+
+                if (videoFormat is { } vf && !vf.IsEmpty())
+                {
+                    _negotiatedOutboundVideoFormat ??= vf.ToVideoFormat();
+                }
+            }
+        }
+        catch
+        {
+            // Negotiated format may still arrive asynchronously on ICE/SDP answer completion.
+        }
+    }
+
+    private static MediaStreamStatusEnum MapStreamDirection(WebRtcMediaDirection direction) =>
+        direction switch
+        {
+            WebRtcMediaDirection.SendReceive => MediaStreamStatusEnum.SendRecv,
+            WebRtcMediaDirection.SendOnly => MediaStreamStatusEnum.SendOnly,
+            _ => MediaStreamStatusEnum.RecvOnly
+        };
+
+    /// <summary>
+    /// Starts local microphone capture and outbound RTP audio transmission (push-to-talk / intercom / WHIP audio).
+    /// Capture hardware and encoders are acquired lazily only while transmission is active.
+    /// </summary>
+    public ValueTask StartAudioTransmitAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_sync)
+        {
+            RuntimeCompat.NotDisposed(_disposed, this);
+            if (_sharedLease is not null)
+            {
+                return RuntimeCompat.Failure(
+                    new NotSupportedException("Outbound audio transmission requires a dedicated WebRTC session."));
+            }
+
+            if (_peerConnection is null || _state is MediaPlaybackState.Idle or MediaPlaybackState.Stopped or MediaPlaybackState.Faulted)
+            {
+                return RuntimeCompat.Failure(
+                    new InvalidOperationException("Open a WebRTC session before starting audio transmission."));
+            }
+
+            if (_effectiveAudioDirection == WebRtcMediaDirection.ReceiveOnly)
+            {
+                return RuntimeCompat.Failure(
+                    new InvalidOperationException(
+                        "Audio transmission is disabled in ReceiveOnly mode. Configure WebRtcPlayerOptions.AudioDirection to SendReceive or SendOnly."));
+            }
+        }
+
+        lock (_transmitSync)
+        {
+            if (_isAudioTransmitting)
+            {
+                return default;
+            }
+
+            var input = EnsureAudioInputLocked();
+            input.SamplesCaptured += OnLocalAudioInputSamples;
+            try
+            {
+                input.Start();
+                _isAudioTransmitting = true;
+            }
+            catch
+            {
+                input.SamplesCaptured -= OnLocalAudioInputSamples;
+                throw;
+            }
+        }
+
+        return default;
+    }
+
+    /// <summary>
+    /// Immediately stops microphone capture and outbound RTP audio transmission, releasing the capture device.
+    /// </summary>
+    public ValueTask StopAudioTransmitAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        StopAudioTransmitCore(releaseOwnedResources: false);
+        return default;
+    }
+
+    /// <summary>
+    /// Encodes 16-bit interleaved PCM audio samples to the negotiated outbound WebRTC codec (Opus, PCMA, or PCMU)
+    /// and transmits the resulting RTP audio packet.
+    /// </summary>
+    public bool SendAudioSamples(
+        ReadOnlySpan<short> pcmSamples,
+        int sampleRate = 48000,
+        int channels = 1)
+    {
+        if (pcmSamples.IsEmpty || sampleRate <= 0 || channels <= 0)
+        {
+            return false;
+        }
+
+        RTCPeerConnection? pc;
+        AudioFormat targetFormat;
+        lock (_sync)
+        {
+            if (_disposed || _peerConnection is null || _effectiveAudioDirection == WebRtcMediaDirection.ReceiveOnly)
+            {
+                return false;
+            }
+
+            pc = _peerConnection;
+            targetFormat = ResolveOutboundAudioFormatLocked(pc);
+        }
+
+        byte[] payload;
+        uint durationRtpUnits;
+        lock (_transmitSync)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+
+            var encoder = EnsureAudioEncoderLocked(targetFormat.Codec);
+            if (!encoder.TryEncode(pcmSamples, sampleRate, channels, targetFormat, out payload, out durationRtpUnits) ||
+                payload.Length == 0)
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            pc.SendAudio(durationRtpUnits, payload);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Sends an already-encoded RTP audio payload (matching the negotiated outbound audio codec) directly over WebRTC.
+    /// </summary>
+    public bool SendEncodedAudioFrame(uint durationRtpUnits, byte[] encodedPayload)
+    {
+        RuntimeCompat.NotNull(encodedPayload, nameof(encodedPayload));
+        if (encodedPayload.Length == 0)
+        {
+            return false;
+        }
+
+        RTCPeerConnection? pc;
+        lock (_sync)
+        {
+            if (_disposed || _peerConnection is null || _effectiveAudioDirection == WebRtcMediaDirection.ReceiveOnly)
+            {
+                return false;
+            }
+
+            pc = _peerConnection;
+        }
+
+        try
+        {
+            pc.SendAudio(durationRtpUnits, encodedPayload);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Sends an encoded video frame (for example Annex-B H.264 / H.265 / VP8) over the outbound WebRTC video track
+    /// (for WHIP publishing or bidirectional video).
+    /// </summary>
+    public bool SendEncodedVideoFrame(uint durationRtpUnits, byte[] encodedFrame)
+    {
+        RuntimeCompat.NotNull(encodedFrame, nameof(encodedFrame));
+        if (encodedFrame.Length == 0)
+        {
+            return false;
+        }
+
+        RTCPeerConnection? pc;
+        lock (_sync)
+        {
+            if (_disposed || _peerConnection is null || _effectiveVideoDirection == WebRtcMediaDirection.ReceiveOnly)
+            {
+                return false;
+            }
+
+            pc = _peerConnection;
+        }
+
+        try
+        {
+            pc.SendVideo(durationRtpUnits, encodedFrame);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void OnLocalAudioInputSamples(object? sender, ReadOnlyMemory<short> samples)
+    {
+        if (!_isAudioTransmitting || _disposed || samples.IsEmpty)
+        {
+            return;
+        }
+
+        var input = sender as IWebRtcAudioInput;
+        var sampleRate = input?.SampleRate ?? 48000;
+        var channels = input?.Channels ?? 1;
+        _ = SendAudioSamples(samples.Span, sampleRate, channels);
+    }
+
+    private AudioFormat ResolveOutboundAudioFormatLocked(RTCPeerConnection pc)
+    {
+        if (_negotiatedOutboundAudioFormat is { } negotiated)
+        {
+            return negotiated;
+        }
+
+        var sending = pc.AudioStream?.GetSendingFormat();
+        if (sending is { } sdpFormat && !sdpFormat.IsEmpty())
+        {
+            var resolved = sdpFormat.ToAudioFormat();
+            _negotiatedOutboundAudioFormat = resolved;
+            return resolved;
+        }
+
+        return new AudioFormat(AudioCodecsEnum.PCMA, 8);
+    }
+
+    private IWebRtcAudioInput EnsureAudioInputLocked()
+    {
+        if (_audioInput is not null)
+        {
+            return _audioInput;
+        }
+
+        if (_webrtcOptions.AudioInput is not null)
+        {
+            _audioInput = _webrtcOptions.AudioInput;
+            _ownsAudioInput = false;
+            return _audioInput;
+        }
+
+#if ANDROID
+        _audioInput = new WebRtcAudioRecordInput(sampleRate: 48000, channels: 1);
+        _ownsAudioInput = true;
+#else
+        if (OperatingSystem.IsWindows())
+        {
+            _audioInput = new WebRtcWaveInAudioInput(
+                sampleRate: 48000,
+                channels: 1,
+                deviceId: _webrtcOptions.AudioInputDeviceId);
+            _ownsAudioInput = true;
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            _audioInput = new WebRtcAlsaAudioInput(
+                sampleRate: 48000,
+                channels: 1,
+                deviceId: _webrtcOptions.AudioInputDeviceId);
+            _ownsAudioInput = true;
+        }
+        else
+        {
+            _audioInput = NullWebRtcAudioInput.Instance;
+            _ownsAudioInput = false;
+        }
+#endif
+        return _audioInput;
+    }
+
+    private IWebRtcAudioEncoder EnsureAudioEncoderLocked(AudioCodecsEnum codec)
+    {
+        if (_audioEncoder is not null && _audioEncoder.CanEncode(codec))
+        {
+            return _audioEncoder;
+        }
+
+        if (_webrtcOptions.AudioEncoder is not null && _webrtcOptions.AudioEncoder.CanEncode(codec))
+        {
+            if (_ownsAudioEncoder)
+            {
+                _audioEncoder?.Dispose();
+            }
+
+            _audioEncoder = _webrtcOptions.AudioEncoder;
+            _ownsAudioEncoder = false;
+            return _audioEncoder;
+        }
+
+        if (_ownsAudioEncoder)
+        {
+            _audioEncoder?.Dispose();
+        }
+
+        if (codec == AudioCodecsEnum.OPUS && FfmpegWebRtcOpusAudioEncoder.IsSupported)
+        {
+            _audioEncoder = new FfmpegWebRtcOpusAudioEncoder(_webrtcOptions.OutboundAudioBitrate);
+            _ownsAudioEncoder = true;
+            return _audioEncoder;
+        }
+
+        _audioEncoder = new G711WebRtcAudioEncoder();
+        _ownsAudioEncoder = true;
+        return _audioEncoder;
+    }
+
+    private void StopAudioTransmitCore(bool releaseOwnedResources)
+    {
+        IWebRtcAudioInput? inputToStop = null;
+        IWebRtcAudioInput? inputToDispose = null;
+        IWebRtcAudioEncoder? encoderToDispose = null;
+
+        lock (_transmitSync)
+        {
+            _isAudioTransmitting = false;
+            if (_audioInput is not null)
+            {
+                _audioInput.SamplesCaptured -= OnLocalAudioInputSamples;
+                inputToStop = _audioInput;
+                if (releaseOwnedResources)
+                {
+                    if (_ownsAudioInput)
+                    {
+                        inputToDispose = _audioInput;
+                    }
+
+                    _audioInput = null;
+                    _ownsAudioInput = false;
+                }
+            }
+
+            if (_audioEncoder is not null)
+            {
+                _audioEncoder.Reset();
+                if (releaseOwnedResources)
+                {
+                    if (_ownsAudioEncoder)
+                    {
+                        encoderToDispose = _audioEncoder;
+                    }
+
+                    _audioEncoder = null;
+                    _ownsAudioEncoder = false;
+                }
+            }
+        }
+
+        try
+        {
+            inputToStop?.Stop();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            inputToDispose?.Dispose();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            encoderToDispose?.Dispose();
+        }
+        catch
+        {
+        }
     }
 
     public async ValueTask PlayAsync(CancellationToken cancellationToken = default)
@@ -792,7 +1358,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             _audioOutput.Resume();
             _framePool.StartAcceptingReturns();
             SetState(MediaPlaybackState.Playing);
-            StartKeyFrameRequester();
+            if (_effectiveVideoDirection != WebRtcMediaDirection.SendOnly)
+            {
+                StartKeyFrameRequester();
+            }
         }
         finally
         {
@@ -844,10 +1413,11 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             return await sharedLease.Session.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        Task<MediaSnapshot?>? waitTask = null;
+        TaskCompletionSource<MediaSnapshot?>? waitTcs = null;
         lock (_sync)
         {
-            if (_latestSnapshot is { } cached)
+            if (_options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame &&
+                _latestSnapshot is { } cached)
             {
                 return cached with { Data = cached.Data.ToArray() };
             }
@@ -859,7 +1429,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
             _pendingSnapshotTcs ??= new TaskCompletionSource<MediaSnapshot?>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            waitTask = _pendingSnapshotTcs.Task;
+            waitTcs = _pendingSnapshotTcs;
         }
 
         if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
@@ -871,13 +1441,115 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(500));
         try
         {
-            var captured = await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            var captured = await waitTcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
             return captured is null ? null : captured with { Data = captured.Data.ToArray() };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            lock (_sync)
+            {
+                if (ReferenceEquals(_pendingSnapshotTcs, waitTcs))
+                {
+                    _pendingSnapshotTcs = null;
+                }
+            }
+
             return null;
         }
+    }
+
+    public ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        SharedWebRtcSessionLease? sharedLease;
+        lock (_sync)
+        {
+            RuntimeCompat.NotDisposed(_disposed, this);
+            sharedLease = _sharedLease;
+            if (sharedLease is null &&
+                _state is not (MediaPlaybackState.Playing or MediaPlaybackState.Ready))
+            {
+                return RuntimeCompat.Failure(
+                    new InvalidOperationException("Open and play a WebRTC stream before recording."));
+            }
+        }
+
+        if (sharedLease is not null)
+        {
+            return sharedLease.Session.StartRecordingAsync(options, cancellationToken);
+        }
+
+        lock (_recordingSync)
+        {
+            if (_recorder is { IsActive: true })
+            {
+                return RuntimeCompat.Failure(
+                    new InvalidOperationException("Recording is already active for this player."));
+            }
+
+            if (_recorder is { } stale)
+            {
+                Volatile.Write(ref _recorder, null);
+                stale.Dispose();
+            }
+
+            var recorder = new WebRtcStreamRecorder(options, () =>
+            {
+                lock (_sync)
+                {
+                    return (_videoWidth, _videoHeight);
+                }
+            });
+            Volatile.Write(ref _recorder, recorder);
+            _lastRecordingStatistics = recorder.GetStatistics();
+        }
+
+        RequestKeyFrame();
+        return default;
+    }
+
+    public ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        SharedWebRtcSessionLease? sharedLease;
+        lock (_sync)
+        {
+            sharedLease = _sharedLease;
+        }
+
+        if (sharedLease is not null)
+        {
+            return sharedLease.Session.StopRecordingAsync(cancellationToken);
+        }
+
+        return RuntimeCompat.Result(StopRecordingCore());
+    }
+
+    private MediaRecordingStatistics StopRecordingCore()
+    {
+        WebRtcStreamRecorder? recorder;
+        lock (_recordingSync)
+        {
+            recorder = Interlocked.Exchange(ref _recorder, null);
+            if (recorder is null)
+            {
+                return _lastRecordingStatistics;
+            }
+        }
+
+        var stats = recorder.Stop();
+        lock (_recordingSync)
+        {
+            _lastRecordingStatistics = stats;
+        }
+
+        return stats;
     }
 
     public ValueTask DisposeAsync()
@@ -905,6 +1577,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             {
                 _audioDecoder?.Dispose();
             }
+            StopAudioTransmitCore(releaseOwnedResources: true);
             _audioOutput.Dispose();
             _decoder.Dispose();
             _framePool.Dispose();
@@ -1284,6 +1957,12 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         if (_disposed || _state != MediaPlaybackState.Playing)
         {
             return;
+        }
+
+        var activeRecorder = Volatile.Read(ref _recorder);
+        if (activeRecorder is not null)
+        {
+            activeRecorder.TryEnqueueVideoFrame(timestamp, payload, format);
         }
 
         var requiresKeyFrameRecovery = format.Codec is VideoCodecsEnum.H264 or VideoCodecsEnum.H265;
@@ -1710,6 +2389,11 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
         var decodeQueue = Interlocked.Exchange(ref _videoDecodeQueue, null);
         if (decodeQueue is not null) await decodeQueue.DisposeAsync().ConfigureAwait(false);
+        if (!preserveReconnectLoop)
+        {
+            _ = StopRecordingCore();
+        }
+        StopAudioTransmitCore(releaseOwnedResources: !preserveReconnectLoop);
         _playbackStopwatch.Stop();
         _playbackStopwatch.Reset();
         var keyFrameRequestCts = _keyFrameRequestCts;
@@ -1735,6 +2419,8 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             _lastVideoSsrc = 0;
             sessionUri = _sessionResourceUri;
             _sessionResourceUri = null;
+            _negotiatedOutboundAudioFormat = null;
+            _negotiatedOutboundVideoFormat = null;
             _latestSnapshot = null;
             _pendingSnapshotTcs?.TrySetResult(null);
             _pendingSnapshotTcs = null;
@@ -1786,6 +2472,12 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         if (encoded is null || encoded.Length == 0)
         {
             return;
+        }
+
+        var activeRecorder = Volatile.Read(ref _recorder);
+        if (activeRecorder is not null)
+        {
+            activeRecorder.TryEnqueueAudioFrame(frame);
         }
 
         if (format.Codec == AudioCodecsEnum.OPUS && _audioDecoder is not null)

@@ -21,9 +21,11 @@ interface FrameFlux.IMediaPlayer : System.IAsyncDisposable
   property System.TimeSpan? Duration { get; }
   property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMuted { get; set; }
+  property System.Boolean IsRecording { get; }
   property FrameFlux.MediaOpenOptions Options { get; }
   property System.Double PlaybackRate { get; set; }
   property System.TimeSpan Position { get; }
+  property FrameFlux.MediaRecordingStatistics RecordingStatistics { get; }
   property FrameFlux.MediaSource? Source { get; }
   property FrameFlux.MediaPlaybackState State { get; }
   property FrameFlux.MediaStreamInfo StreamInfo { get; }
@@ -36,7 +38,9 @@ interface FrameFlux.IMediaPlayer : System.IAsyncDisposable
   method System.Threading.Tasks.ValueTask PauseAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask PlayAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask SeekAsync(System.TimeSpan position, System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask StartRecordingAsync(FrameFlux.MediaRecordingOptions options, System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask StopAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask<FrameFlux.MediaRecordingStatistics> StopRecordingAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask<FrameFlux.MediaSnapshot?> CaptureSnapshotAsync(System.Threading.CancellationToken cancellationToken = default)
 interface FrameFlux.IMediaPlayerFactory
   method FrameFlux.IMediaPlayer Create()
@@ -71,6 +75,7 @@ class FrameFlux.MediaCapabilities : System.IEquatable<FrameFlux.MediaCapabilitie
   property System.Boolean CanChangePlaybackRate { get; init; }
   property System.Boolean CanLoop { get; }
   property System.Boolean CanPause { get; init; }
+  property System.Boolean CanRecord { get; init; }
   property System.Boolean CanSeek { get; init; }
   property System.Boolean IsLive { get; init; }
   property FrameFlux.MediaCapabilities None { get; }
@@ -190,6 +195,23 @@ class FrameFlux.MediaReconnectOptions : System.IEquatable<FrameFlux.MediaReconne
   property System.Boolean IsEnabled { get; init; }
   property System.Int32? MaximumAttempts { get; init; }
   property System.TimeSpan MaximumDelay { get; init; }
+class FrameFlux.MediaRecordingOptions : System.IEquatable<FrameFlux.MediaRecordingOptions>
+  constructor MediaRecordingOptions()
+  property System.String? ContainerFormat { get; init; }
+  property System.Boolean IncludeAudio { get; init; }
+  property System.TimeSpan? MaxDuration { get; init; }
+  property System.Int64? MaxFileSizeBytes { get; init; }
+  property System.String OutputPath { get; init; }
+  method System.Void Validate()
+class FrameFlux.MediaRecordingStatistics : System.IEquatable<FrameFlux.MediaRecordingStatistics>
+  constructor MediaRecordingStatistics(System.Boolean IsRecording, System.String? OutputPath, System.TimeSpan Duration, System.Int64 BytesWritten, System.Int64 VideoFramesWritten, System.Int64 AudioPacketsWritten)
+  property System.Int64 AudioPacketsWritten { get; init; }
+  property System.Int64 BytesWritten { get; init; }
+  property System.TimeSpan Duration { get; init; }
+  property FrameFlux.MediaRecordingStatistics Empty { get; }
+  property System.Boolean IsRecording { get; init; }
+  property System.String? OutputPath { get; init; }
+  property System.Int64 VideoFramesWritten { get; init; }
 enum FrameFlux.MediaSessionSharingMode : System.Int32
   Dedicated = 0
   Shared = 1
@@ -201,9 +223,21 @@ class FrameFlux.MediaSnapshot : System.IEquatable<FrameFlux.MediaSnapshot>
   property FrameFlux.MediaPixelFormat PixelFormat { get; init; }
   property System.Int32 Stride { get; init; }
   property System.Int32 Width { get; init; }
+  method System.Byte[] EncodeBmp()
+  method System.Byte[] EncodePng()
+  method System.Threading.Tasks.ValueTask SaveAsync(System.String path, System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask SaveBmpAsync(System.String path, System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask SavePngAsync(System.String path, System.Threading.CancellationToken cancellationToken = default)
+class FrameFlux.MediaSnapshotEncoder
+  method System.Byte[] EncodeBmp(FrameFlux.MediaSnapshot snapshot)
+  method System.Byte[] EncodePng(FrameFlux.MediaSnapshot snapshot)
+  method System.Threading.Tasks.ValueTask SaveAsync(FrameFlux.MediaSnapshot snapshot, System.String path, System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask SaveBmpAsync(FrameFlux.MediaSnapshot snapshot, System.String path, System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask SavePngAsync(FrameFlux.MediaSnapshot snapshot, System.String path, System.Threading.CancellationToken cancellationToken = default)
 enum FrameFlux.MediaSnapshotPolicy : System.Int32
   Disabled = 0
   KeepLatestFrame = 1
+  OnDemand = 2
 class FrameFlux.MediaSource : System.IEquatable<FrameFlux.MediaSource>
   constructor MediaSource(System.Uri uri)
   property System.Uri Uri { get; }
@@ -286,9 +320,11 @@ class FrameFlux.FFmpeg.FfmpegMediaPlayer : FrameFlux.IMediaPlayer, System.IAsync
   property System.TimeSpan? Duration { get; }
   property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMuted { get; set; }
+  property System.Boolean IsRecording { get; }
   property FrameFlux.MediaOpenOptions Options { get; }
   property System.Double PlaybackRate { get; set; }
   property System.TimeSpan Position { get; }
+  property FrameFlux.MediaRecordingStatistics RecordingStatistics { get; }
   property FrameFlux.MediaSource? Source { get; }
   property FrameFlux.MediaPlaybackState State { get; }
   property FrameFlux.MediaStreamInfo StreamInfo { get; }
@@ -302,7 +338,9 @@ class FrameFlux.FFmpeg.FfmpegMediaPlayer : FrameFlux.IMediaPlayer, System.IAsync
   method System.Threading.Tasks.ValueTask PauseAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask PlayAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask SeekAsync(System.TimeSpan position, System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask StartRecordingAsync(FrameFlux.MediaRecordingOptions options, System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask StopAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask<FrameFlux.MediaRecordingStatistics> StopRecordingAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask<FrameFlux.MediaSnapshot?> CaptureSnapshotAsync(System.Threading.CancellationToken cancellationToken = default)
 class FrameFlux.FFmpeg.FfmpegMediaPlayerFactory : FrameFlux.IMediaPlayerFactory
   constructor FfmpegMediaPlayerFactory(FrameFlux.FFmpeg.FfmpegMediaPlayerFactoryOptions? options = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null)

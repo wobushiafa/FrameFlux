@@ -11,6 +11,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   field Avalonia.StyledProperty<System.Boolean> IsLoopingProperty
   field Avalonia.StyledProperty<System.Boolean> IsMirroredProperty
   field Avalonia.StyledProperty<System.Boolean> IsMutedProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.Boolean> IsRecordingProperty
   field Avalonia.StyledProperty<System.Boolean> KeepPlaybackAliveProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaPlaybackError?> LastErrorProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.Int32> NaturalVideoHeightProperty
@@ -22,6 +23,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.TimeSpan> PositionProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.String> PresentationDiagnosticsProperty
   field Avalonia.StyledProperty<FrameFlux.MediaVideoPresentationMode> PresentationModeProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaRecordingStatistics> RecordingStatisticsProperty
   field Avalonia.StyledProperty<FrameFlux.MediaSource?> SourceProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaPlaybackState> StateProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaStreamInfo> StreamInfoProperty
@@ -39,6 +41,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMirrored { get; set; }
   property System.Boolean IsMuted { get; set; }
+  property System.Boolean IsRecording { get; }
   property System.Boolean KeepPlaybackAlive { get; set; }
   property FrameFlux.MediaPlaybackError? LastError { get; }
   property System.Int32 NaturalVideoHeight { get; }
@@ -50,6 +53,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   property System.TimeSpan Position { get; }
   property System.String PresentationDiagnostics { get; }
   property FrameFlux.MediaVideoPresentationMode PresentationMode { get; set; }
+  property FrameFlux.MediaRecordingStatistics RecordingStatistics { get; }
   property FrameFlux.MediaSource? Source { get; set; }
   property FrameFlux.MediaPlaybackState State { get; }
   property FrameFlux.MediaStreamInfo StreamInfo { get; }
@@ -66,8 +70,11 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   method System.Threading.Tasks.ValueTask ResumeAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask SeekAsync(System.TimeSpan position, System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask StartAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask StartRecordingAsync(FrameFlux.MediaRecordingOptions options, System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask StopAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask<FrameFlux.MediaRecordingStatistics> StopRecordingAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask<FrameFlux.MediaSnapshot?> CaptureSnapshotAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask<System.Boolean> SaveSnapshotAsync(System.String path, System.Threading.CancellationToken cancellationToken = default)
 [FrameFlux.Avalonia.Linux]
 class FrameFlux.Avalonia.FrameFluxLinuxAppBuilderExtensions
   method Avalonia.AppBuilder UseFrameFluxLinux(Avalonia.AppBuilder builder)
@@ -88,6 +95,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   field System.Windows.DependencyProperty IsLoopingProperty
   field System.Windows.DependencyProperty IsMirroredProperty
   field System.Windows.DependencyProperty IsMutedProperty
+  field System.Windows.DependencyProperty IsRecordingProperty
   field System.Windows.DependencyProperty KeepPlaybackAliveProperty
   field System.Windows.DependencyProperty LastErrorProperty
   field System.Windows.DependencyProperty NaturalVideoHeightProperty
@@ -99,6 +107,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   field System.Windows.DependencyProperty PositionProperty
   field System.Windows.DependencyProperty PresentationDiagnosticsProperty
   field System.Windows.DependencyProperty PresentationModeProperty
+  field System.Windows.DependencyProperty RecordingStatisticsProperty
   field System.Windows.DependencyProperty SourceProperty
   field System.Windows.DependencyProperty StateProperty
   field System.Windows.DependencyProperty StreamInfoProperty
@@ -115,6 +124,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMirrored { get; set; }
   property System.Boolean IsMuted { get; set; }
+  property System.Boolean IsRecording { get; }
   property System.Boolean KeepPlaybackAlive { get; set; }
   property FrameFlux.MediaPlaybackError? LastError { get; }
   property System.Int32 NaturalVideoHeight { get; }
@@ -126,6 +136,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   property System.TimeSpan Position { get; }
   property System.String PresentationDiagnostics { get; }
   property FrameFlux.MediaVideoPresentationMode PresentationMode { get; set; }
+  property FrameFlux.MediaRecordingStatistics RecordingStatistics { get; }
   property FrameFlux.MediaSource? Source { get; set; }
   property FrameFlux.MediaPlaybackState State { get; }
   property FrameFlux.MediaStreamInfo StreamInfo { get; }
@@ -142,5 +153,8 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   method System.Threading.Tasks.ValueTask ResumeAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask SeekAsync(System.TimeSpan position, System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask StartAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask StartRecordingAsync(FrameFlux.MediaRecordingOptions options, System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask StopAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask<FrameFlux.MediaRecordingStatistics> StopRecordingAsync(System.Threading.CancellationToken cancellationToken = default)
   method System.Threading.Tasks.ValueTask<FrameFlux.MediaSnapshot?> CaptureSnapshotAsync(System.Threading.CancellationToken cancellationToken = default)
+  method System.Threading.Tasks.ValueTask<System.Boolean> SaveSnapshotAsync(System.String path, System.Threading.CancellationToken cancellationToken = default)

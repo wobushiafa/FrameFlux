@@ -65,10 +65,10 @@ internal struct NativeStreamInfo
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal readonly struct NativeRational
+internal readonly struct NativeRational(int numerator, int denominator)
 {
-    public readonly int Numerator;
-    public readonly int Denominator;
+    public readonly int Numerator = numerator;
+    public readonly int Denominator = denominator;
 }
 
 [StructLayout(LayoutKind.Sequential)]

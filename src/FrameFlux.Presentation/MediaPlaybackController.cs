@@ -39,6 +39,11 @@ internal sealed class MediaPlaybackController : IAsyncDisposable
 
     public MediaStreamInfo StreamInfo => _player?.StreamInfo ?? MediaStreamInfo.Empty;
 
+    public bool IsRecording => _player?.IsRecording ?? false;
+
+    public MediaRecordingStatistics RecordingStatistics =>
+        _player?.RecordingStatistics ?? MediaRecordingStatistics.Empty;
+
     public bool IsLooping
     {
         get => _player?.IsLooping ?? _isLooping;
@@ -280,6 +285,42 @@ internal sealed class MediaPlaybackController : IAsyncDisposable
     public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         _player?.CaptureSnapshotAsync(cancellationToken) ??
         RuntimeCompat.Result<MediaSnapshot?>(null);
+
+    public async ValueTask<bool> SaveSnapshotAsync(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        RuntimeCompat.NotBlank(path, nameof(path));
+        var snapshot = await CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        if (snapshot is null)
+        {
+            return false;
+        }
+
+        await snapshot.SaveAsync(path, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    public ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        var player = _player;
+        if (player is null)
+        {
+            return RuntimeCompat.Failure(
+                new InvalidOperationException("Start playback before recording."));
+        }
+
+        return player.StartRecordingAsync(options, cancellationToken);
+    }
+
+    public ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default) =>
+        _player?.StopRecordingAsync(cancellationToken) ??
+        RuntimeCompat.Result(MediaRecordingStatistics.Empty);
 
     public ValueTask DisposeAsync()
     {

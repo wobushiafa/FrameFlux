@@ -282,6 +282,35 @@ player.RequestKeyFrame();
 - **音频**：支持 **Opus**（通过 `FfmpegWebRtcOpusAudioDecoder` 复用已加载的 FFmpeg `libavcodec`，无 FFmpeg 时自动回退，或通过 `WebRtcPlayerOptions.AudioDecoder` 注入自定义 `IWebRtcAudioDecoder`）与零分配 `G711Decoder`（PCMA / PCMU），并支持 `MediaAudioOptions.GainDecibels`、`OutputDeviceId` 与 `BufferDuration`。默认输出分别为 Windows `waveOut`、Linux `ALSA`、Android `AudioTrack`，也可通过 `IWebRtcAudioOutput` 替换。
 - **自动重连与同源共享**：遵循 `MediaNetworkOptions.Reconnect` 进行指数退避断线重连（通过 `Diagnostics.Reconnect` 暴露状态），并支持 `MediaSessionSharingMode.Shared` 多视图共享同一物理 WebRTC 连接。
 
+### 4.4 双向对讲（音频回传）与 WHIP 推流
+
+所有上行能力均遵循**“不用即零开销”**原则：默认 `AudioDirection` 与 `VideoDirection` 均为 `WebRtcMediaDirection.ReceiveOnly`，不打开麦克风、不加载编码器、不产生额外线程或带宽。
+
+- **双向语音对讲 / 按键说话（Push-to-Talk）**：
+  ```csharp
+  var player = new WebRtcMediaPlayer(new WebRtcPlayerOptions
+  {
+      AudioDirection = WebRtcMediaDirection.SendReceive, // 协商 audio sendrecv
+      // 可选：指定麦克风设备名或索引，或注入自定义 IWebRtcAudioInput / IWebRtcAudioEncoder
+      AudioInputDeviceId = null
+  });
+
+  await player.OpenAsync(WebRtcSource.FromWhep("https://example.com/cam1/whep"));
+  await player.PlayAsync();
+
+  // 此时尚未开启麦克风（零采集开销）；按下对讲键时才按需打开麦克风与编码器：
+  await player.StartAudioTransmitAsync();
+
+  // 或直接推送自定义 16-bit PCM（例如 TTS 语音播报）：
+  player.SendAudioSamples(pcmSamples, sampleRate: 48000, channels: 1);
+
+  // 松开对讲键立即释放麦克风句柄并重置编码器：
+  await player.StopAudioTransmitAsync();
+  ```
+  内置编码器按 SDP 协商结果懒加载：协商为 **Opus** 时使用 `FfmpegWebRtcOpusAudioEncoder`（20ms 低延迟实时帧），协商为 **PCMA / PCMU** 时使用纯托管零依赖 `G711WebRtcAudioEncoder`；默认采集后端分别为 Windows `NAudio.WinMM` (`WaveInEvent`)、Linux `ALSA` (`libasound.so.2`)、Android `AudioRecord`。
+- **WHIP 推流（RFC 9725）**：
+  当源为 `/whip` 端点且未显式指定方向时，自动以 `SendOnly` 协商视频与音频轨道，关闭时自动向 `Location` 发送 HTTP `DELETE` 结束会话。可通过 `SendEncodedVideoFrame(durationRtpUnits, annexBFrame)` 与 `SendAudioSamples(...)` / `SendEncodedAudioFrame(...)` 推送音视频流。
+
 ---
 
 ## 5. 本地 USB 视频与音频采集（`FrameFlux.Capture`）
@@ -454,9 +483,9 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
 
 **常用属性、事件与方法**：
 - 依赖属性：`Source`、`OpenOptions`、`PresentationMode`、`PlayerFactory`（支持在 `Source` 之后通过绑定延迟注入，就绪后自动触发 `AutoPlay`）、`AutoPlay`（默认 `true`）、`KeepPlaybackAlive`（默认 `false`，控件卸载时自动停止）、`Volume`（`0..1`，自动钳位，双向绑定）、`IsMuted`（双向绑定）、`PlaybackRate`（`0.25..4.0`，双向绑定）、`IsLooping`（点播无缝循环，双向绑定）、`VideoRotation`（`Auto` 自动跟随源 `displaymatrix` 旋转或显式指定 0/90/180/270°）、`IsMirrored`（水平镜像，适合摄像头自拍预览）、`Stretch`（默认 `Uniform`）、`Overlay`。
-- 只读可绑定依赖属性：`State`（含点播结束 `Completed`）、`LastError`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`StreamInfo`、`NaturalVideoWidth`、`NaturalVideoHeight`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`、`PresentationDiagnostics`。
+- 只读可绑定依赖属性：`State`（含点播结束 `Completed`）、`LastError`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`StreamInfo`、`IsRecording`、`RecordingStatistics`、`NaturalVideoWidth`、`NaturalVideoHeight`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`、`PresentationDiagnostics`。
 - 事件：`PlaybackStateChanged`、`PlaybackCompleted`、`PlaybackError`（均自动切回 UI 线程）、`FrameReceived`（各订阅方异常隔离）。
-- 方法：`StartAsync`（`Paused` / `Completed` 状态下自动续播/重播）、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法；显式 `StartAsync` / `StopAsync` 会自动取消挂起的异步重启；多路控件共享单一 200ms 刷新调度器）。
+- 方法：`StartAsync`（`Paused` / `Completed` 状态下自动续播/重播）、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`SaveSnapshotAsync`、`StartRecordingAsync`、`StopRecordingAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法；显式 `StartAsync` / `StopAsync` 会自动取消挂起的异步重启；多路控件共享单一 200ms 刷新调度器）。
 
 ### 7.3 Avalonia（`FrameFlux.Avalonia.MediaView`）
 
@@ -513,9 +542,9 @@ dotnet publish examples/FrameFlux.Demo.Avalonia.Desktop -c Release -p:EnableNati
 
 ## 8. 无界面后台拉流、逐帧提取与自定义扩展
 
-### 8.1 后台逐帧提取与快照截取
+### 8.1 后台逐帧提取、零开销快照与流录制
 
-不依赖任何 UI 框架即可直接消费每一帧 `Bgra32` 图像（适合 AI 推理、截图巡检、录制转推等场景）：
+不依赖任何 UI 框架即可直接消费每一帧 `Bgra32` 图像、按需截取 PNG/BMP 快照以及执行零重编码流录制：
 
 ```csharp
 using FrameFlux;
@@ -523,31 +552,51 @@ using FrameFlux.FFmpeg;
 
 await using IMediaPlayer player = new FfmpegMediaPlayer();
 
-player.FrameReceived += (_, frame) =>
-{
-    // frame.Data 为 ReadOnlyMemory<byte>，格式为 Bgra32，含 Width / Height / Stride / Sequence / CapturedAt
-    Console.WriteLine($"Frame #{frame.Sequence}: {frame.Width}x{frame.Height} ({frame.Data.Length} bytes)");
-};
-
 await player.OpenAsync(
     MediaSource.Parse("rtsp://192.168.1.100:554/stream1"),
     new MediaOpenOptions
     {
         Video = new MediaVideoOptions
         {
-            DecodingPolicy = MediaVideoDecodingPolicy.SoftwareOnly, // 纯 CPU 抽帧建议避免无谓 GPU 往返
-            SnapshotPolicy = MediaSnapshotPolicy.KeepLatestFrame    // 开启快照保留
-        },
-        Audio = new MediaAudioOptions { IsEnabled = false }
+            DecodingPolicy = MediaVideoDecodingPolicy.HardwarePreferred,
+            SnapshotPolicy = MediaSnapshotPolicy.OnDemand // 零空闲开销：仅调用 CaptureSnapshotAsync 时抓单帧
+        }
     });
 
 await player.PlayAsync();
 
-// 截取最新一帧快照
+// 1. 按需截取快照并直接保存为 PNG / BMP（内置纯托管零依赖编码器，支持 NativeAOT 与 netstandard2.1）
 MediaSnapshot? snapshot = await player.CaptureSnapshotAsync();
+if (snapshot is not null)
+{
+    await snapshot.SavePngAsync("snapshots/frame.png");
+    // 或 snapshot.SaveBmpAsync(...) / snapshot.SaveAsync("frame.png") / snapshot.EncodePng()
+}
+
+// 2. 启动录制（不录制时仅一次空指针判断，零克隆/零线程/零额外内存）
+await player.StartRecordingAsync(new MediaRecordingOptions
+{
+    OutputPath = "recordings/clip.mp4",
+    IncludeAudio = true,
+    MaxDuration = TimeSpan.FromMinutes(10)
+});
+
+// ... 播放期间随时查看 player.IsRecording / player.RecordingStatistics ...
+
+MediaRecordingStatistics stats = await player.StopRecordingAsync();
+Console.WriteLine($"Recorded {stats.VideoFramesWritten} frames ({stats.BytesWritten} bytes) to {stats.OutputPath}");
 ```
 
-> **快照与零回读说明**：三大引擎在硬件纹理直出路径下均保持正常播放零 CPU 回读，并支持按需抓取单帧快照：对于 `FfmpegMediaPlayer`，若 `SnapshotPolicy == Disabled` 则不公开快照能力；设为 `KeepLatestFrame` 时，CPU 输出缓存最新帧，硬件纹理输出（`D3D11Texture` / `DmaBuf`）在调用 `CaptureSnapshotAsync()` 时按需从下一帧抓取单张 BGRA32 快照（最长等待 500ms）。`WebRtcMediaPlayer` 与 `CaptureMediaPlayer` 同样支持在硬件纹理输出下按需抓取下一帧快照（最长等待 500ms）。
+> **快照策略与性能说明**：
+> - `MediaSnapshotPolicy.Disabled`：关闭快照能力，零开销。
+> - `MediaSnapshotPolicy.OnDemand`（推荐）：**空闲零开销**——CPU 与 GPU 路径平时均不做逐帧内存拷贝或显存回读，仅在调用 `CaptureSnapshotAsync()` 时抓取下一帧（最长等待 500ms）且不长期滞留帧内存。
+> - `MediaSnapshotPolicy.KeepLatestFrame`：在 CPU 路径缓存最新一帧，便于在点播 `Paused` 状态或任意瞬间直接返回快照。
+> - WPF / Avalonia `MediaView` 同时提供一键 `SaveSnapshotAsync(path)`、`StartRecordingAsync(options)`、`StopRecordingAsync()` 以及可绑定的 `IsRecording` / `RecordingStatistics` 属性。
+>
+> **三大引擎录制机制（未开启录制时均为零开销）**：
+> - **`FrameFlux.FFmpeg`**：基于 `libavformat` 的包级零重编码直通复写（Remux），有界后台写盘队列避免慢磁盘阻塞播放；自动等待首个视频关键帧、PTS/DTS 归零重算，且在 MP4 不兼容 G.711 等音频编码时自动降级为纯视频写入（MKV 可完整保留）。
+> - **`FrameFlux.WebRtc`**：仅在 `StartRecordingAsync` 时按需加载 `avformat`，主动请求关键帧（RTCP PLI），将接收到的 H.264/H.265/VP8/VP9 压缩帧及兼容音频包直接零重编码写入 MKV/MP4。
+> - **`FrameFlux.Capture`**：平时保持 D3D11/DMA-BUF 零拷贝预览；仅在录制期间按需加载 FFmpeg 并开启有界后台编码线程（`libx264` → `h264_mf` → `h264_nvenc` → `mpeg4` → `mjpeg` 自动择优），停止录制立即恢复零拷贝路径。
 
 ### 8.2 自定义扩展接口一览
 
@@ -576,7 +625,7 @@ MediaSnapshot? snapshot = await player.CaptureSnapshotAsync();
    - 确认宿主机已安装 `libva`（>= 2.14）、`libva-drm`、`libdrm` 及对应显卡 VAAPI 驱动，且当前用户对 `/dev/dri/renderD*` 具备访问权限；查看 `player.Diagnostics.VideoDecoderDiagnostics` 获取实际回退原因。
 4. **`CaptureSnapshotAsync()` 返回 `null`**：
    - 确认播放已进入 `Playing` 状态且已有首帧到达；
-   - FFmpeg 引擎需显式设置 `OpenOptions.Video.SnapshotPolicy = MediaSnapshotPolicy.KeepLatestFrame`。
+   - FFmpeg 引擎需显式设置 `OpenOptions.Video.SnapshotPolicy = MediaSnapshotPolicy.OnDemand`（推荐，零空闲开销）或 `MediaSnapshotPolicy.KeepLatestFrame`（支持暂停态抓帧）。
 5. **Windows `backend=winusb` 报错找不到 WinUSB 设备或权限不足**：
    - 默认不自动切换驱动；需预先将摄像头接口绑定到 WinUSB（如 `WindowsWinUsbDeviceBinder.BindToWinUsbAsync`、自定义 INF 或 Zadig），或在管理员权限进程中显式启用 `AutoManageWinUsbDriver = true` / `autoBindWinUsb=true`。
    - 若提示设备被占用，说明已有其他进程/播放器打开了同一 WinUSB 摄像头接口（`winusb.sys` 单句柄独占）。

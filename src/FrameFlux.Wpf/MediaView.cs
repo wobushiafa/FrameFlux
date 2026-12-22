@@ -43,6 +43,20 @@ public sealed class MediaView : Grid, IAsyncDisposable
             typeof(MediaView),
             new FrameworkPropertyMetadata(MediaStreamInfo.Empty));
 
+    private static readonly DependencyPropertyKey IsRecordingPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(IsRecording),
+            typeof(bool),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(false));
+
+    private static readonly DependencyPropertyKey RecordingStatisticsPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(RecordingStatistics),
+            typeof(MediaRecordingStatistics),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(MediaRecordingStatistics.Empty));
+
     private static readonly DependencyPropertyKey NaturalVideoWidthPropertyKey =
         DependencyProperty.RegisterReadOnly(
             nameof(NaturalVideoWidth),
@@ -231,6 +245,10 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     public static readonly DependencyProperty StreamInfoProperty = StreamInfoPropertyKey.DependencyProperty;
 
+    public static readonly DependencyProperty IsRecordingProperty = IsRecordingPropertyKey.DependencyProperty;
+
+    public static readonly DependencyProperty RecordingStatisticsProperty = RecordingStatisticsPropertyKey.DependencyProperty;
+
     public static readonly DependencyProperty NaturalVideoWidthProperty = NaturalVideoWidthPropertyKey.DependencyProperty;
 
     public static readonly DependencyProperty NaturalVideoHeightProperty = NaturalVideoHeightPropertyKey.DependencyProperty;
@@ -392,6 +410,11 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     public MediaStreamInfo StreamInfo => (MediaStreamInfo)GetValue(StreamInfoProperty);
 
+    public bool IsRecording => (bool)GetValue(IsRecordingProperty);
+
+    public MediaRecordingStatistics RecordingStatistics =>
+        (MediaRecordingStatistics)GetValue(RecordingStatisticsProperty);
+
     public int NaturalVideoWidth => (int)GetValue(NaturalVideoWidthProperty);
 
     public int NaturalVideoHeight => (int)GetValue(NaturalVideoHeightProperty);
@@ -469,6 +492,34 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         _playback.CaptureSnapshotAsync(cancellationToken);
+
+    public ValueTask<bool> SaveSnapshotAsync(
+        string path,
+        CancellationToken cancellationToken = default) =>
+        _playback.SaveSnapshotAsync(path, cancellationToken);
+
+    public async ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        await _playback.StartRecordingAsync(options, cancellationToken);
+        if (!_disposed && CheckAccess())
+        {
+            RefreshPlaybackSnapshot();
+        }
+    }
+
+    public async ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var statistics = await _playback.StopRecordingAsync(cancellationToken);
+        if (!_disposed && CheckAccess())
+        {
+            RefreshPlaybackSnapshot();
+        }
+
+        return statistics;
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -838,6 +889,8 @@ public sealed class MediaView : Grid, IAsyncDisposable
         SetValue(CapabilitiesPropertyKey, _playback.Capabilities);
         var streamInfo = _playback.StreamInfo;
         SetValue(StreamInfoPropertyKey, streamInfo);
+        SetValue(IsRecordingPropertyKey, _playback.IsRecording);
+        SetValue(RecordingStatisticsPropertyKey, _playback.RecordingStatistics);
         SetValue(NaturalVideoWidthPropertyKey, streamInfo.VideoWidth);
         SetValue(NaturalVideoHeightPropertyKey, streamInfo.VideoHeight);
         ApplyVideoTransform(allowRestartForNativeSurface: true);

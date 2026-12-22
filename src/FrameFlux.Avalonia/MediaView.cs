@@ -91,6 +91,16 @@ public sealed class MediaView : Control, IAsyncDisposable
             nameof(StreamInfo),
             view => view.StreamInfo);
 
+    public static readonly DirectProperty<MediaView, bool> IsRecordingProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, bool>(
+            nameof(IsRecording),
+            view => view.IsRecording);
+
+    public static readonly DirectProperty<MediaView, MediaRecordingStatistics> RecordingStatisticsProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, MediaRecordingStatistics>(
+            nameof(RecordingStatistics),
+            view => view.RecordingStatistics);
+
     public static readonly DirectProperty<MediaView, int> NaturalVideoWidthProperty =
         AvaloniaProperty.RegisterDirect<MediaView, int>(
             nameof(NaturalVideoWidth),
@@ -137,6 +147,8 @@ public sealed class MediaView : Control, IAsyncDisposable
     private MediaCapabilities _capabilities = MediaCapabilities.None;
     private MediaDiagnostics _diagnostics = MediaDiagnostics.Empty;
     private MediaStreamInfo _streamInfo = MediaStreamInfo.Empty;
+    private bool _isRecording;
+    private MediaRecordingStatistics _recordingStatistics = MediaRecordingStatistics.Empty;
     private int _naturalVideoWidth;
     private int _naturalVideoHeight;
     private MediaPlaybackState _state = MediaPlaybackState.Idle;
@@ -299,6 +311,18 @@ public sealed class MediaView : Control, IAsyncDisposable
         private set => SetAndRaise(StreamInfoProperty, ref _streamInfo, value);
     }
 
+    public bool IsRecording
+    {
+        get => _isRecording;
+        private set => SetAndRaise(IsRecordingProperty, ref _isRecording, value);
+    }
+
+    public MediaRecordingStatistics RecordingStatistics
+    {
+        get => _recordingStatistics;
+        private set => SetAndRaise(RecordingStatisticsProperty, ref _recordingStatistics, value);
+    }
+
     public int NaturalVideoWidth
     {
         get => _naturalVideoWidth;
@@ -418,6 +442,34 @@ public sealed class MediaView : Control, IAsyncDisposable
 
     public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         _playback.CaptureSnapshotAsync(cancellationToken);
+
+    public ValueTask<bool> SaveSnapshotAsync(
+        string path,
+        CancellationToken cancellationToken = default) =>
+        _playback.SaveSnapshotAsync(path, cancellationToken);
+
+    public async ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        await _playback.StartRecordingAsync(options, cancellationToken);
+        if (!_disposed && Dispatcher.UIThread.CheckAccess())
+        {
+            RefreshPlaybackSnapshot();
+        }
+    }
+
+    public async ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var statistics = await _playback.StopRecordingAsync(cancellationToken);
+        if (!_disposed && Dispatcher.UIThread.CheckAccess())
+        {
+            RefreshPlaybackSnapshot();
+        }
+
+        return statistics;
+    }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
@@ -641,6 +693,8 @@ public sealed class MediaView : Control, IAsyncDisposable
         Capabilities = _playback.Capabilities;
         var streamInfo = _playback.StreamInfo;
         StreamInfo = streamInfo;
+        IsRecording = _playback.IsRecording;
+        RecordingStatistics = _playback.RecordingStatistics;
         NaturalVideoWidth = streamInfo.VideoWidth;
         NaturalVideoHeight = streamInfo.VideoHeight;
         ApplyVideoTransform(allowRestartForNativeSurface: true);

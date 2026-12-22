@@ -161,6 +161,27 @@ public static class WebRtcEndpointResolver
     }
 
     /// <summary>
+    /// Executes WHIP (RFC 9725) HTTP SDP offer/answer exchange with the remote ingest endpoint.
+    /// </summary>
+    public static Task<(string AnswerSdp, Uri? SessionResourceUri)> ExchangeWhipOfferAsync(
+        Uri whipUrl,
+        string offerSdp,
+        WebRtcPlayerOptions options,
+        HttpClient? customClient = null,
+        CancellationToken cancellationToken = default) =>
+        ExchangeWhepOfferAsync(whipUrl, offerSdp, options, customClient, cancellationToken);
+
+    /// <summary>
+    /// Sends a DELETE request to terminate the WHIP ingest session on the remote server.
+    /// </summary>
+    public static Task TerminateWhipSessionAsync(
+        Uri sessionResourceUri,
+        WebRtcPlayerOptions options,
+        HttpClient? customClient = null,
+        CancellationToken cancellationToken = default) =>
+        TerminateWhepSessionAsync(sessionResourceUri, options, customClient, cancellationToken);
+
+    /// <summary>
     /// Sends a DELETE request to terminate the WHEP session on the remote server.
     /// </summary>
     public static async Task TerminateWhepSessionAsync(

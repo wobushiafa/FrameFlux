@@ -80,6 +80,26 @@ internal sealed class FFmpegApi
             TryLoad<StreamGetSideDataDelegate>("avformat", "av_stream_get_side_data");
         AvDisplayRotationGet =
             TryLoad<DisplayRotationGetDelegate>("avutil", "av_display_rotation_get");
+        AvFormatAllocOutputContext2 =
+            TryLoad<FormatAllocOutputContext2Delegate>("avformat", "avformat_alloc_output_context2");
+        AvFormatNewStream =
+            TryLoad<FormatNewStreamDelegate>("avformat", "avformat_new_stream");
+        AvCodecParametersCopy =
+            TryLoad<CodecParametersCopyDelegate>("avcodec", "avcodec_parameters_copy");
+        AvFormatWriteHeader =
+            TryLoad<FormatWriteHeaderDelegate>("avformat", "avformat_write_header");
+        AvInterleavedWriteFrame =
+            TryLoad<InterleavedWriteFrameDelegate>("avformat", "av_interleaved_write_frame");
+        AvWriteTrailer =
+            TryLoad<WriteTrailerDelegate>("avformat", "av_write_trailer");
+        AvFormatFreeContext =
+            TryLoad<FormatFreeContextDelegate>("avformat", "avformat_free_context");
+        AvIoOpen =
+            TryLoad<IoOpenDelegate>("avformat", "avio_open");
+        AvIoCloseP =
+            TryLoad<IoClosePDelegate>("avformat", "avio_closep");
+        AvPacketRescaleTs =
+            TryLoad<PacketRescaleTsDelegate>("avcodec", "av_packet_rescale_ts");
 
         CodecMajorVersion = (int)(AvCodecVersion() >> 16);
         FormatMajorVersion = (int)(AvFormatVersion() >> 16);
@@ -185,6 +205,27 @@ internal sealed class FFmpegApi
     internal PacketSideDataGetDelegate? AvPacketSideDataGet { get; }
     internal StreamGetSideDataDelegate? AvStreamGetSideData { get; }
     internal DisplayRotationGetDelegate? AvDisplayRotationGet { get; }
+    internal FormatAllocOutputContext2Delegate? AvFormatAllocOutputContext2 { get; }
+    internal FormatNewStreamDelegate? AvFormatNewStream { get; }
+    internal CodecParametersCopyDelegate? AvCodecParametersCopy { get; }
+    internal FormatWriteHeaderDelegate? AvFormatWriteHeader { get; }
+    internal InterleavedWriteFrameDelegate? AvInterleavedWriteFrame { get; }
+    internal WriteTrailerDelegate? AvWriteTrailer { get; }
+    internal FormatFreeContextDelegate? AvFormatFreeContext { get; }
+    internal IoOpenDelegate? AvIoOpen { get; }
+    internal IoClosePDelegate? AvIoCloseP { get; }
+    internal PacketRescaleTsDelegate? AvPacketRescaleTs { get; }
+    internal bool SupportsRecording =>
+        AvFormatAllocOutputContext2 is not null &&
+        AvFormatNewStream is not null &&
+        AvCodecParametersCopy is not null &&
+        AvFormatWriteHeader is not null &&
+        AvInterleavedWriteFrame is not null &&
+        AvWriteTrailer is not null &&
+        AvFormatFreeContext is not null &&
+        AvIoOpen is not null &&
+        AvIoCloseP is not null &&
+        AvPacketRescaleTs is not null;
 
     internal string FormatError(int error)
     {
@@ -304,4 +345,14 @@ internal sealed class FFmpegApi
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr PacketSideDataGetDelegate(IntPtr sideData, int nbSideData, int type);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr StreamGetSideDataDelegate(IntPtr stream, int type, out nuint size);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate double DisplayRotationGetDelegate(IntPtr matrix);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int FormatAllocOutputContext2Delegate(out IntPtr context, IntPtr outputFormat, [MarshalAs(UnmanagedType.LPUTF8Str)] string? formatName, [MarshalAs(UnmanagedType.LPUTF8Str)] string filename);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr FormatNewStreamDelegate(IntPtr context, IntPtr codec);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int CodecParametersCopyDelegate(IntPtr destination, IntPtr source);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int FormatWriteHeaderDelegate(IntPtr context, ref IntPtr options);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int InterleavedWriteFrameDelegate(IntPtr context, IntPtr packet);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int WriteTrailerDelegate(IntPtr context);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void FormatFreeContextDelegate(IntPtr context);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int IoOpenDelegate(out IntPtr ioContext, [MarshalAs(UnmanagedType.LPUTF8Str)] string url, int flags);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int IoClosePDelegate(ref IntPtr ioContext);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void PacketRescaleTsDelegate(IntPtr packet, NativeRational sourceTimeBase, NativeRational destinationTimeBase);
 }

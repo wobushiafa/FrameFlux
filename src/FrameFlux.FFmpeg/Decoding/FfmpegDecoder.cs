@@ -124,6 +124,20 @@ internal sealed class FfmpegDecoder : IDisposable
 
     internal bool HasAudio => FrameFluxFFmpegNative.HasAudio(_session);
 
+    internal bool IsRecording => !_disposed && FrameFluxFFmpegNative.IsRecording(_session);
+
+    internal MediaRecordingStatistics RecordingStatistics =>
+        _disposed ? MediaRecordingStatistics.Empty : FrameFluxFFmpegNative.GetRecordingStatistics(_session);
+
+    internal void StartRecording(MediaRecordingOptions options)
+    {
+        RuntimeCompat.NotDisposed(_disposed, this);
+        FrameFluxFFmpegNative.StartRecording(_session, options);
+    }
+
+    internal MediaRecordingStatistics StopRecording() =>
+        _disposed ? MediaRecordingStatistics.Empty : FrameFluxFFmpegNative.StopRecording(_session);
+
     internal TimeSpan Position { get; private set; }
 
     internal TimeSpan? Duration { get; }

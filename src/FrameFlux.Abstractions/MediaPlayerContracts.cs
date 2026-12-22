@@ -34,6 +34,10 @@ public interface IMediaPlayer : IAsyncDisposable
 
     MediaStreamInfo StreamInfo => MediaStreamInfo.Empty;
 
+    bool IsRecording => false;
+
+    MediaRecordingStatistics RecordingStatistics => MediaRecordingStatistics.Empty;
+
     double Volume { get; set; }
 
     bool IsMuted { get; set; }
@@ -64,6 +68,16 @@ public interface IMediaPlayer : IAsyncDisposable
     ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
 
     ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default);
+
+    ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default) =>
+        RuntimeCompat.Failure(
+            new NotSupportedException("This media player does not support recording."));
+
+    ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default) =>
+        RuntimeCompat.Result(MediaRecordingStatistics.Empty);
 }
 
 public interface IMediaPlayerFactory
@@ -267,7 +281,8 @@ public enum MediaVideoDecodingPolicy
 public enum MediaSnapshotPolicy
 {
     Disabled,
-    KeepLatestFrame
+    KeepLatestFrame,
+    OnDemand
 }
 
 public enum MediaVideoPresentationMode
@@ -286,6 +301,8 @@ public sealed record MediaCapabilities(
     bool CanCaptureSnapshots)
 {
     public bool CanLoop => !IsLive && CanSeek;
+
+    public bool CanRecord { get; init; }
 
     public static MediaCapabilities None { get; } = new(false, false, false, false, false);
 }
@@ -397,7 +414,21 @@ public sealed record MediaSnapshot(
     int Height,
     int Stride,
     MediaPixelFormat PixelFormat,
-    DateTimeOffset CapturedAt);
+    DateTimeOffset CapturedAt)
+{
+    public byte[] EncodePng() => MediaSnapshotEncoder.EncodePng(this);
+
+    public byte[] EncodeBmp() => MediaSnapshotEncoder.EncodeBmp(this);
+
+    public ValueTask SavePngAsync(string path, CancellationToken cancellationToken = default) =>
+        MediaSnapshotEncoder.SavePngAsync(this, path, cancellationToken);
+
+    public ValueTask SaveBmpAsync(string path, CancellationToken cancellationToken = default) =>
+        MediaSnapshotEncoder.SaveBmpAsync(this, path, cancellationToken);
+
+    public ValueTask SaveAsync(string path, CancellationToken cancellationToken = default) =>
+        MediaSnapshotEncoder.SaveAsync(this, path, cancellationToken);
+}
 
 public sealed record MediaDiagnostics(
     bool IsHardwareVideoDecodingActive,

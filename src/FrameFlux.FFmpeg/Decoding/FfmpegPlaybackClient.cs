@@ -39,10 +39,56 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
     private double _playbackRate = 1d;
     private int _isLooping;
     private MediaStreamInfo _streamInfo = MediaStreamInfo.Empty;
+    private readonly object _recordingSync = new();
+    private FfmpegDecoder? _activeDecoder;
+    private MediaRecordingStatistics _lastRecordingStatistics = MediaRecordingStatistics.Empty;
     private int _isBuffering;
 
     public string VideoDecoderDiagnostics => Volatile.Read(ref _videoDecoderDiagnostics);
     internal MediaStreamInfo StreamInfo => Volatile.Read(ref _streamInfo);
+    internal bool IsRecording => Volatile.Read(ref _activeDecoder)?.IsRecording == true;
+    internal MediaRecordingStatistics RecordingStatistics
+    {
+        get
+        {
+            lock (_recordingSync)
+            {
+                return _activeDecoder is { IsRecording: true } active
+                    ? active.RecordingStatistics
+                    : _lastRecordingStatistics;
+            }
+        }
+    }
+
+    internal void StartRecording(MediaRecordingOptions options)
+    {
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        lock (_recordingSync)
+        {
+            if (_activeDecoder is null)
+            {
+                throw new InvalidOperationException(
+                    "Start playback before starting recording (active FFmpeg decoder session is required).");
+            }
+
+            _activeDecoder.StartRecording(options);
+            _lastRecordingStatistics = _activeDecoder.RecordingStatistics;
+        }
+    }
+
+    internal MediaRecordingStatistics StopRecording()
+    {
+        lock (_recordingSync)
+        {
+            if (_activeDecoder is not null && _activeDecoder.IsRecording)
+            {
+                _lastRecordingStatistics = _activeDecoder.StopRecording();
+            }
+
+            return _lastRecordingStatistics;
+        }
+    }
     public MediaAudioDiagnostics AudioDiagnostics =>
         Volatile.Read(ref _audioPlayback)?.Diagnostics ?? _lastAudioDiagnostics;
     public MediaSynchronizationDiagnostics SynchronizationDiagnostics =>
@@ -308,6 +354,10 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
                     }
                     if (decoder is not null)
                     {
+                        lock (_recordingSync)
+                        {
+                            Volatile.Write(ref _activeDecoder, decoder);
+                        }
                         Interlocked.Exchange(ref _durationTicks, decoder.Duration?.Ticks ?? -1);
                         Volatile.Write(ref _streamInfo, decoder.MediaStreamInfo);
                         _ = ProcessPendingSeek(decoder);
@@ -417,6 +467,19 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
                     if (openSemaphoreEntered)
                     {
                         openSemaphore?.Release();
+                    }
+
+                    lock (_recordingSync)
+                    {
+                        if (ReferenceEquals(_activeDecoder, decoder))
+                        {
+                            if (decoder is not null && decoder.IsRecording)
+                            {
+                                _lastRecordingStatistics = decoder.StopRecording();
+                            }
+
+                            Volatile.Write(ref _activeDecoder, null);
+                        }
                     }
 
                     decoder?.Dispose();

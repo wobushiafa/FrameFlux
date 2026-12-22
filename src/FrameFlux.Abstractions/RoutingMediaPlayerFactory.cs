@@ -65,6 +65,11 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
 
         public MediaStreamInfo StreamInfo => CurrentPlayer?.StreamInfo ?? MediaStreamInfo.Empty;
 
+        public bool IsRecording => CurrentPlayer?.IsRecording ?? false;
+
+        public MediaRecordingStatistics RecordingStatistics =>
+            CurrentPlayer?.RecordingStatistics ?? MediaRecordingStatistics.Empty;
+
         public bool IsLooping
         {
             get => CurrentPlayer?.IsLooping ?? _isLooping;
@@ -294,6 +299,16 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
         public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
             CurrentPlayer?.CaptureSnapshotAsync(cancellationToken) ??
             RuntimeCompat.Result<MediaSnapshot?>(null);
+
+        public ValueTask StartRecordingAsync(
+            MediaRecordingOptions options,
+            CancellationToken cancellationToken = default) =>
+            RequirePlayer().StartRecordingAsync(options, cancellationToken);
+
+        public ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+            CancellationToken cancellationToken = default) =>
+            CurrentPlayer?.StopRecordingAsync(cancellationToken) ??
+            RuntimeCompat.Result(MediaRecordingStatistics.Empty);
 
         public async ValueTask DisposeAsync()
         {

@@ -108,6 +108,33 @@ internal static class FrameFluxFFmpegNative
         }
     }
 
+    internal static void StartRecording(
+        NativeFfmpegSessionHandle session,
+        MediaRecordingOptions options)
+    {
+        if (session.IsInvalid)
+        {
+            throw new InvalidOperationException("FFmpeg session is unavailable.");
+        }
+
+        GetTarget<DirectFfmpegSession>(session.DangerousGetHandle())
+            .StartRecording(options);
+    }
+
+    internal static MediaRecordingStatistics StopRecording(NativeFfmpegSessionHandle session) =>
+        session.IsInvalid
+            ? MediaRecordingStatistics.Empty
+            : GetTarget<DirectFfmpegSession>(session.DangerousGetHandle()).StopRecording();
+
+    internal static bool IsRecording(NativeFfmpegSessionHandle session) =>
+        !session.IsInvalid &&
+        GetTarget<DirectFfmpegSession>(session.DangerousGetHandle()).IsRecording;
+
+    internal static MediaRecordingStatistics GetRecordingStatistics(NativeFfmpegSessionHandle session) =>
+        session.IsInvalid
+            ? MediaRecordingStatistics.Empty
+            : GetTarget<DirectFfmpegSession>(session.DangerousGetHandle()).RecordingStatistics;
+
     internal static NativeReadResult ReadDirectFrame(
         NativeFfmpegSessionHandle session,
         out DirectVideoFrame? frame) =>

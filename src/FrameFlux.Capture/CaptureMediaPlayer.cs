@@ -28,6 +28,9 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
     private EventHandler<MediaVideoFrame>? _frameReceived;
     private volatile EventHandler<MediaVideoFrame>[] _frameReceivedSnapshot = [];
     private TaskCompletionSource<MediaSnapshot?>? _pendingSnapshotTcs;
+    private readonly object _recordingSync = new();
+    private CaptureStreamRecorder? _recorder;
+    private MediaRecordingStatistics _lastRecordingStatistics = MediaRecordingStatistics.Empty;
     private double _volume = 1d;
     private bool _isMuted;
     private long _frameSequence;
@@ -104,7 +107,25 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
         CanPause: false,
         CanSeek: false,
         CanChangePlaybackRate: false,
-        CanCaptureSnapshots: true);
+        CanCaptureSnapshots: true)
+    {
+        CanRecord = true
+    };
+
+    public bool IsRecording => Volatile.Read(ref _recorder)?.IsActive == true;
+
+    public MediaRecordingStatistics RecordingStatistics
+    {
+        get
+        {
+            lock (_recordingSync)
+            {
+                return _recorder is { IsActive: true } active
+                    ? active.GetStatistics()
+                    : _lastRecordingStatistics;
+            }
+        }
+    }
 
     public MediaDiagnostics Diagnostics
     {
@@ -400,10 +421,11 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        Task<MediaSnapshot?>? waitTask = null;
+        TaskCompletionSource<MediaSnapshot?>? waitTcs = null;
         lock (_sync)
         {
-            if (_latestSnapshot is { } existing)
+            if (_options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame &&
+                _latestSnapshot is { } existing)
             {
                 return existing with { Data = existing.Data.ToArray() };
             }
@@ -415,20 +437,107 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
 
             _pendingSnapshotTcs ??= new TaskCompletionSource<MediaSnapshot?>(TaskCreationOptions.RunContinuationsAsynchronously);
             RefreshNeedsCpuFrameCopyLocked();
-            waitTask = _pendingSnapshotTcs.Task;
+            waitTcs = _pendingSnapshotTcs;
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(500));
         try
         {
-            var captured = await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            var captured = await waitTcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
             return captured is null ? null : captured with { Data = captured.Data.ToArray() };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            lock (_sync)
+            {
+                if (ReferenceEquals(_pendingSnapshotTcs, waitTcs))
+                {
+                    _pendingSnapshotTcs = null;
+                    RefreshNeedsCpuFrameCopyLocked();
+                }
+            }
+
             return null;
         }
+    }
+
+    public ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_sync)
+        {
+            RuntimeCompat.NotDisposed(_disposed, this);
+            if (_state != MediaPlaybackState.Playing)
+            {
+                return RuntimeCompat.Failure(
+                    new InvalidOperationException("Start capture playback before recording."));
+            }
+        }
+
+        lock (_recordingSync)
+        {
+            if (_recorder is { IsActive: true })
+            {
+                return RuntimeCompat.Failure(
+                    new InvalidOperationException("Recording is already active for this capture player."));
+            }
+
+            if (_recorder is { } stale)
+            {
+                Volatile.Write(ref _recorder, null);
+                stale.Dispose();
+            }
+
+            var recorder = new CaptureStreamRecorder(options);
+            Volatile.Write(ref _recorder, recorder);
+            _lastRecordingStatistics = recorder.GetStatistics();
+        }
+
+        lock (_sync)
+        {
+            RefreshNeedsCpuFrameCopyLocked();
+        }
+
+        return default;
+    }
+
+    public ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return RuntimeCompat.Result(StopRecordingCore());
+    }
+
+    private MediaRecordingStatistics StopRecordingCore()
+    {
+        CaptureStreamRecorder? recorder;
+        lock (_recordingSync)
+        {
+            recorder = Interlocked.Exchange(ref _recorder, null);
+            if (recorder is null)
+            {
+                return _lastRecordingStatistics;
+            }
+        }
+
+        lock (_sync)
+        {
+            RefreshNeedsCpuFrameCopyLocked();
+        }
+
+        var stats = recorder.Stop();
+        lock (_recordingSync)
+        {
+            _lastRecordingStatistics = stats;
+        }
+
+        return stats;
     }
 
     public async ValueTask DisposeAsync()
@@ -466,7 +575,8 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
         _needsCpuFrameCopy = !_disposed &&
             (_frameReceived is not null ||
              _options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame ||
-             _pendingSnapshotTcs is not null);
+             _pendingSnapshotTcs is not null ||
+             Volatile.Read(ref _recorder) is not null);
     }
 
     private static EventHandler<MediaVideoFrame>[] BuildFrameSubscribersSnapshot(
@@ -557,7 +667,11 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
                         rowBytes,
                         MediaPixelFormat.Bgra32,
                         capturedAt);
-                    _latestSnapshot = snapshot;
+                    if (_options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame)
+                    {
+                        _latestSnapshot = snapshot;
+                    }
+
                     snapshotTcs = _pendingSnapshotTcs;
                     _pendingSnapshotTcs = null;
                     RefreshNeedsCpuFrameCopyLocked();
@@ -570,6 +684,19 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
         }
 
         snapshotTcs?.TrySetResult(snapshot);
+
+        var activeRecorder = Volatile.Read(ref _recorder);
+        if (activeRecorder is not null)
+        {
+            activeRecorder.TryEnqueueBgraFrame(managedCopy, width, height, rowBytes);
+            if (!activeRecorder.IsActive)
+            {
+                lock (_sync)
+                {
+                    RefreshNeedsCpuFrameCopyLocked();
+                }
+            }
+        }
 
         if (subscribers.Length > 0)
         {
@@ -606,6 +733,7 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
 
     private async Task ReleaseSessionAsync()
     {
+        _ = StopRecordingCore();
         CaptureSessionLease? lease;
         CaptureSessionSubscriber? subscriber;
         lock (_sync)

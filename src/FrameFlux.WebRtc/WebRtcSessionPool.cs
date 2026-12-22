@@ -162,6 +162,10 @@ internal sealed class SharedWebRtcSession : IAsyncDisposable
 
     internal TimeSpan Position => _physicalPlayer.Position;
 
+    internal bool IsRecording => _physicalPlayer.IsRecording;
+
+    internal MediaRecordingStatistics RecordingStatistics => _physicalPlayer.RecordingStatistics;
+
     internal void AddReference() => Interlocked.Increment(ref _referenceCount);
 
     internal async ValueTask EnsureOpenedAsync(CancellationToken cancellationToken)
@@ -244,6 +248,15 @@ internal sealed class SharedWebRtcSession : IAsyncDisposable
 
     internal ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken) =>
         _physicalPlayer.CaptureSnapshotAsync(cancellationToken);
+
+    internal ValueTask StartRecordingAsync(
+        MediaRecordingOptions options,
+        CancellationToken cancellationToken) =>
+        _physicalPlayer.StartRecordingAsync(options, cancellationToken);
+
+    internal ValueTask<MediaRecordingStatistics> StopRecordingAsync(
+        CancellationToken cancellationToken) =>
+        _physicalPlayer.StopRecordingAsync(cancellationToken);
 
     internal async ValueTask ReleaseReferenceAsync()
     {
