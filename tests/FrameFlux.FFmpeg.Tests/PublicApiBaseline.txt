@@ -19,12 +19,14 @@ interface FrameFlux.IMediaPlayer : System.IAsyncDisposable
   property FrameFlux.MediaCapabilities Capabilities { get; }
   property FrameFlux.MediaDiagnostics Diagnostics { get; }
   property System.TimeSpan? Duration { get; }
+  property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMuted { get; set; }
   property FrameFlux.MediaOpenOptions Options { get; }
   property System.Double PlaybackRate { get; set; }
   property System.TimeSpan Position { get; }
   property FrameFlux.MediaSource? Source { get; }
   property FrameFlux.MediaPlaybackState State { get; }
+  property FrameFlux.MediaStreamInfo StreamInfo { get; }
   property FrameFlux.IMediaVideoOutput? VideoOutput { get; set; }
   property System.Double Volume { get; set; }
   event System.EventHandler<FrameFlux.MediaPlaybackErrorEventArgs>? Error
@@ -67,6 +69,7 @@ class FrameFlux.MediaCapabilities : System.IEquatable<FrameFlux.MediaCapabilitie
   constructor MediaCapabilities(System.Boolean IsLive, System.Boolean CanPause, System.Boolean CanSeek, System.Boolean CanChangePlaybackRate, System.Boolean CanCaptureSnapshots)
   property System.Boolean CanCaptureSnapshots { get; init; }
   property System.Boolean CanChangePlaybackRate { get; init; }
+  property System.Boolean CanLoop { get; }
   property System.Boolean CanPause { get; init; }
   property System.Boolean CanSeek { get; init; }
   property System.Boolean IsLive { get; init; }
@@ -165,6 +168,7 @@ enum FrameFlux.MediaPlaybackState : System.Int32
   Stopped = 7
   Faulted = 8
   Buffering = 9
+  Completed = 10
 class FrameFlux.MediaPlaybackStateChangedEventArgs : System.EventArgs
   constructor MediaPlaybackStateChangedEventArgs(FrameFlux.MediaPlaybackState oldState, FrameFlux.MediaPlaybackState newState)
   property FrameFlux.MediaPlaybackState NewState { get; }
@@ -211,6 +215,17 @@ class FrameFlux.MediaSourceTypeConverter : System.ComponentModel.TypeConverter
   constructor MediaSourceTypeConverter()
   method System.Boolean CanConvertFrom(System.ComponentModel.ITypeDescriptorContext? context, System.Type sourceType)
   method System.Object? ConvertFrom(System.ComponentModel.ITypeDescriptorContext? context, System.Globalization.CultureInfo? culture, System.Object value)
+class FrameFlux.MediaStreamInfo : System.IEquatable<FrameFlux.MediaStreamInfo>
+  constructor MediaStreamInfo(System.Int32 VideoWidth, System.Int32 VideoHeight, System.Double VideoFrameRate, System.String? VideoCodec, System.String? AudioCodec, System.Int32 AudioSampleRate, System.Int32 AudioChannels, System.Int32 VideoRotationDegrees = 0)
+  property System.Int32 AudioChannels { get; init; }
+  property System.String? AudioCodec { get; init; }
+  property System.Int32 AudioSampleRate { get; init; }
+  property FrameFlux.MediaStreamInfo Empty { get; }
+  property System.String? VideoCodec { get; init; }
+  property System.Double VideoFrameRate { get; init; }
+  property System.Int32 VideoHeight { get; init; }
+  property System.Int32 VideoRotationDegrees { get; init; }
+  property System.Int32 VideoWidth { get; init; }
 class FrameFlux.MediaSynchronizationDiagnostics : System.IEquatable<FrameFlux.MediaSynchronizationDiagnostics>
   constructor MediaSynchronizationDiagnostics(System.TimeSpan? AudioPosition, System.TimeSpan? VideoPosition, System.TimeSpan? AudioVideoOffset, System.Int32 DroppedVideoFrames, System.Int32 DelayedVideoFrames, System.Int32 ClockResetCount)
   property System.TimeSpan? AudioPosition { get; init; }
@@ -252,6 +267,12 @@ enum FrameFlux.MediaVideoPresentationMode : System.Int32
   SoftwareBitmap = 1
   NativeSurface = 2
   GpuComposition = 3
+enum FrameFlux.MediaVideoRotation : System.Int32
+  Auto = 0
+  Degrees0 = 1
+  Degrees90 = 2
+  Degrees180 = 3
+  Degrees270 = 4
 class FrameFlux.RoutingMediaPlayerFactory : FrameFlux.IMediaPlayerFactory
   constructor RoutingMediaPlayerFactory(FrameFlux.IMediaPlayerFactory fallbackFactory, params FrameFlux.MediaPlayerRoute[] routes)
   method FrameFlux.IMediaPlayer Create()
@@ -263,12 +284,14 @@ class FrameFlux.FFmpeg.FfmpegMediaPlayer : FrameFlux.IMediaPlayer, System.IAsync
   property FrameFlux.MediaCapabilities Capabilities { get; }
   property FrameFlux.MediaDiagnostics Diagnostics { get; }
   property System.TimeSpan? Duration { get; }
+  property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMuted { get; set; }
   property FrameFlux.MediaOpenOptions Options { get; }
   property System.Double PlaybackRate { get; set; }
   property System.TimeSpan Position { get; }
   property FrameFlux.MediaSource? Source { get; }
   property FrameFlux.MediaPlaybackState State { get; }
+  property FrameFlux.MediaStreamInfo StreamInfo { get; }
   property FrameFlux.IMediaVideoOutput? VideoOutput { get; set; }
   property System.Double Volume { get; set; }
   event System.EventHandler<FrameFlux.MediaPlaybackErrorEventArgs>? Error

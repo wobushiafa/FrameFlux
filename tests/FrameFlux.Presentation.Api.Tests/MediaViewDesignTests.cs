@@ -566,6 +566,159 @@ public sealed class MediaViewDesignTests
         }
     }
 
+    [Fact]
+    public void Wpf_And_Avalonia_MediaView_Completed_IsLooping_StreamInfo_Rotation_AndSharedScheduler()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // WPF checks: StreamInfo, Completed + PlaybackCompleted + Replay, VideoRotation/IsMirrored NativeSurface fallback, shared scheduler.
+        NativeOverlayAndFallbackTests.RunOnWpfStaThread(() =>
+        {
+            var vodPlayer = new RichStubPlayer(
+                canChangePlaybackRate: true,
+                duration: TimeSpan.FromSeconds(10),
+                position: TimeSpan.FromSeconds(5),
+                streamInfo: new MediaStreamInfo(1280, 720, 60d, "h264", "aac", 48000, 2, VideoRotationDegrees: 90));
+            var view1 = new WpfMediaView
+            {
+                AutoPlay = false,
+                PlayerFactory = new TrackingPlayerFactory(() => vodPlayer),
+                Source = MediaSource.Parse("file:///c:/portrait.mp4"),
+                PresentationMode = MediaVideoPresentationMode.NativeSurface,
+                IsMirrored = true
+            };
+            var view2 = new WpfMediaView
+            {
+                AutoPlay = false,
+                PlayerFactory = new TrackingPlayerFactory(),
+                Source = MediaSource.Parse("rtsp://127.0.0.1/live")
+            };
+
+            var completedRaised = 0;
+            view1.PlaybackCompleted += (_, _) => completedRaised++;
+
+            var schedulerType = typeof(WpfMediaView).Assembly.GetType("FrameFlux.Wpf.MediaViewRefreshScheduler")!;
+            var getCount = schedulerType.GetMethod("GetActiveSubscriberCount", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var isRunning = schedulerType.GetMethod("IsRunning", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+            try
+            {
+                view1.IsLooping = true;
+                view1.StartAsync().AsTask().GetAwaiter().GetResult();
+                view2.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+
+                // Both active views share the single Dispatcher scheduler bucket.
+                Assert.Equal(2, (int)getCount.Invoke(null, [view1.Dispatcher])!);
+                Assert.True((bool)isRunning.Invoke(null, [view1.Dispatcher])!);
+
+                // IsMirrored + NativeSurface gracefully falls back to GpuComposition.
+                Assert.Equal(MediaVideoPresentationMode.GpuComposition, view1.EffectivePresentationMode);
+                Assert.Contains("rotation/mirroring", view1.PresentationDiagnostics, StringComparison.OrdinalIgnoreCase);
+
+                // StreamInfo & NaturalVideoWidth/Height populated.
+                Assert.Equal(1280, view1.NaturalVideoWidth);
+                Assert.Equal(720, view1.NaturalVideoHeight);
+                Assert.Equal(90, view1.StreamInfo.VideoRotationDegrees);
+                Assert.True(vodPlayer.IsLooping);
+
+                // Emitting Completed transitions MediaView and fires PlaybackCompleted.
+                vodPlayer.EmitCompleted();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+                Assert.Equal(MediaPlaybackState.Completed, view1.State);
+                Assert.Equal(1, completedRaised);
+
+                // Calling StartAsync from Completed resumes/replays without recreating player.
+                view1.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+                Assert.Equal(MediaPlaybackState.Playing, view1.State);
+                Assert.Equal(2, vodPlayer.PlayCallCount);
+            }
+            finally
+            {
+                view1.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                view2.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+            }
+
+            // Stopping/disposing all views stops the shared timer cleanly.
+            Assert.Equal(0, (int)getCount.Invoke(null, [view1.Dispatcher])!);
+            Assert.False((bool)isRunning.Invoke(null, [view1.Dispatcher])!);
+        });
+
+        // Avalonia checks: StreamInfo, Completed + PlaybackCompleted + Replay, VideoRotation/IsMirrored fallback, shared scheduler.
+        NativeOverlayAndFallbackTests.RunOnAvaloniaUiThread(() =>
+        {
+            var vodPlayer = new RichStubPlayer(
+                canChangePlaybackRate: true,
+                duration: TimeSpan.FromSeconds(10),
+                position: TimeSpan.FromSeconds(5),
+                streamInfo: new MediaStreamInfo(1920, 1080, 30d, "hevc", "opus", 48000, 2, VideoRotationDegrees: 0));
+            var view1 = new AvaloniaMediaView
+            {
+                AutoPlay = false,
+                PlayerFactory = new TrackingPlayerFactory(() => vodPlayer),
+                Source = MediaSource.Parse("file:///c:/sample.mp4"),
+                PresentationMode = MediaVideoPresentationMode.NativeSurface,
+                VideoRotation = MediaVideoRotation.Degrees90
+            };
+            var view2 = new AvaloniaMediaView
+            {
+                AutoPlay = false,
+                PlayerFactory = new TrackingPlayerFactory(),
+                Source = MediaSource.Parse("rtsp://127.0.0.1/live")
+            };
+
+            var completedRaised = 0;
+            view1.PlaybackCompleted += (_, _) => completedRaised++;
+
+            var schedulerType = typeof(AvaloniaMediaView).Assembly.GetType("FrameFlux.Avalonia.MediaViewRefreshScheduler")!;
+            var countProp = schedulerType.GetProperty("ActiveSubscriberCount", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var runningProp = schedulerType.GetProperty("IsRunning", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+            try
+            {
+                view1.IsLooping = true;
+                view1.StartAsync().AsTask().GetAwaiter().GetResult();
+                view2.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+
+                Assert.Equal(2, (int)countProp.GetValue(null)!);
+                Assert.True((bool)runningProp.GetValue(null)!);
+
+                Assert.Equal(MediaVideoPresentationMode.GpuComposition, view1.EffectivePresentationMode);
+                Assert.Contains("rotation/mirroring", view1.PresentationDiagnostics, StringComparison.OrdinalIgnoreCase);
+
+                Assert.Equal(1920, view1.NaturalVideoWidth);
+                Assert.Equal(1080, view1.NaturalVideoHeight);
+                Assert.Equal("hevc", view1.StreamInfo.VideoCodec);
+                Assert.True(vodPlayer.IsLooping);
+
+                vodPlayer.EmitCompleted();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+                Assert.Equal(MediaPlaybackState.Completed, view1.State);
+                Assert.Equal(1, completedRaised);
+
+                view1.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+                Assert.Equal(MediaPlaybackState.Playing, view1.State);
+                Assert.Equal(2, vodPlayer.PlayCallCount);
+            }
+            finally
+            {
+                view1.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                view2.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+            }
+
+            Assert.Equal(0, (int)countProp.GetValue(null)!);
+            Assert.False((bool)runningProp.GetValue(null)!);
+        });
+    }
+
     private sealed class OutputsBox<T>(T value)
     {
         public T Get() => value;
@@ -618,8 +771,13 @@ public sealed class MediaViewDesignTests
     {
         private MediaPlaybackState _state = MediaPlaybackState.Idle;
         private double _playbackRate = 1d;
+        private bool _isLooping;
 
-        internal RichStubPlayer(bool canChangePlaybackRate, TimeSpan? duration, TimeSpan position)
+        internal RichStubPlayer(
+            bool canChangePlaybackRate,
+            TimeSpan? duration,
+            TimeSpan position,
+            MediaStreamInfo? streamInfo = null)
         {
             Capabilities = new MediaCapabilities(
                 IsLive: !canChangePlaybackRate,
@@ -629,6 +787,7 @@ public sealed class MediaViewDesignTests
                 CanCaptureSnapshots: true);
             Duration = duration;
             Position = position;
+            StreamInfo = streamInfo ?? MediaStreamInfo.Empty;
             Diagnostics = new MediaDiagnostics(
                 IsHardwareVideoDecodingActive: false,
                 VideoDecoderDiagnostics: "Stub decoder",
@@ -638,11 +797,13 @@ public sealed class MediaViewDesignTests
                 LastError: null);
         }
 
+        public int PlayCallCount { get; private set; }
         public MediaSource? Source { get; private set; }
         public MediaOpenOptions Options { get; private set; } = new();
         public MediaPlaybackState State => _state;
         public MediaCapabilities Capabilities { get; }
         public MediaDiagnostics Diagnostics { get; }
+        public MediaStreamInfo StreamInfo { get; }
         public double Volume { get; set; } = 1d;
         public bool IsMuted { get; set; }
         public double PlaybackRate
@@ -656,6 +817,19 @@ public sealed class MediaViewDesignTests
                 }
 
                 _playbackRate = value;
+            }
+        }
+        public bool IsLooping
+        {
+            get => _isLooping;
+            set
+            {
+                if (!Capabilities.CanLoop && value)
+                {
+                    throw new NotSupportedException("Looping playback is not supported.");
+                }
+
+                _isLooping = value;
             }
         }
         public IMediaVideoOutput? VideoOutput { get; set; }
@@ -673,6 +847,8 @@ public sealed class MediaViewDesignTests
             remove { }
         }
 
+        internal void EmitCompleted() => SetState(MediaPlaybackState.Completed);
+
         public ValueTask OpenAsync(
             MediaSource source,
             MediaOpenOptions? options = null,
@@ -687,6 +863,7 @@ public sealed class MediaViewDesignTests
 
         public ValueTask PlayAsync(CancellationToken cancellationToken = default)
         {
+            PlayCallCount++;
             SetState(MediaPlaybackState.Playing);
             return ValueTask.CompletedTask;
         }

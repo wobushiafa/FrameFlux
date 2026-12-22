@@ -278,8 +278,9 @@ player.RequestKeyFrame();
 
 ### 4.3 音视频解码说明
 
-- **视频**：协商 H.264 / H.265 / VP8 / VP9 / AV1 / JPEG。桌面端通过 `FfmpegWebRtcVideoDecoder` 动态加载 FFmpeg 解码（Windows 支持 D3D11VA 直出 `D3D11Texture`）；Android 端 H.264/H.265 默认优先使用 `MediaCodec` 硬件解码直出 Surface，其余编码自动回退至 FFmpeg 或自定义 `IWebRtcVideoDecoder`。
-- **音频**：内置零分配 `G711Decoder`（PCMA / PCMU），默认输出分别为 Windows `waveOut`、Linux `ALSA`、Android `AudioTrack`，也可通过 `IWebRtcAudioOutput` 替换。
+- **视频**：协商 H.264 / H.265 / VP8 / VP9 / AV1 / JPEG，支持 `MediaVideoOptions.MaximumWidth` / `MaximumHeight` / `MaximumFrameRate` 约束。桌面端通过 `FfmpegWebRtcVideoDecoder` 动态加载 FFmpeg 解码（Windows 支持 D3D11VA 直出 `D3D11Texture`）；Android 端 H.264/H.265 默认优先使用 `MediaCodec` 硬件解码直出 Surface，其余编码自动回退至 FFmpeg 或自定义 `IWebRtcVideoDecoder`。
+- **音频**：支持 **Opus**（通过 `FfmpegWebRtcOpusAudioDecoder` 复用已加载的 FFmpeg `libavcodec`，无 FFmpeg 时自动回退，或通过 `WebRtcPlayerOptions.AudioDecoder` 注入自定义 `IWebRtcAudioDecoder`）与零分配 `G711Decoder`（PCMA / PCMU），并支持 `MediaAudioOptions.GainDecibels`、`OutputDeviceId` 与 `BufferDuration`。默认输出分别为 Windows `waveOut`、Linux `ALSA`、Android `AudioTrack`，也可通过 `IWebRtcAudioOutput` 替换。
+- **自动重连与同源共享**：遵循 `MediaNetworkOptions.Reconnect` 进行指数退避断线重连（通过 `Diagnostics.Reconnect` 暴露状态），并支持 `MediaSessionSharingMode.Shared` 多视图共享同一物理 WebRTC 连接。
 
 ---
 
@@ -386,6 +387,7 @@ Player.PlayerFactory = unifiedFactory;
 
 - **工作原理**：
   - `FfmpegMediaPlayerFactory`：在**同一个 Factory 实例**内按 `(Source.Uri, 流相关选项)` 引用计数复用同一条物理拉流与解码器（适用于直播源；可 Seek 点播源需使用 `Dedicated`）。
+  - `WebRtcMediaPlayer`：通过进程内 `WebRtcSessionPool.Shared` 按 `(Source.Uri, 编解码/音频/认证选项)` 复用同一条物理 WebRTC 连接并向多视图扇出视频与音频帧，按订阅方输出能力自动协调 D3D11 零拷贝或 CPU 帧路径。
   - `CaptureMediaPlayer`：通过进程内 `CaptureSessionPool.Shared` 按规范化设备 ID / USB 端口及采集选项共享同一个物理摄像头会话，支持混合 `GpuComposition`、`NativeSurface` 与 `SoftwareBitmap` 视图同时消费且各自独立停止。
 - **使用要点**：
   - 多个视图务必复用同一个 `FfmpegMediaPlayerFactory` 实例，并保持相同的 `Source` 与流选项。
@@ -451,10 +453,10 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
 ```
 
 **常用属性、事件与方法**：
-- 依赖属性：`Source`、`OpenOptions`、`PresentationMode`、`PlayerFactory`（支持在 `Source` 之后通过绑定延迟注入，就绪后自动触发 `AutoPlay`）、`AutoPlay`（默认 `true`）、`KeepPlaybackAlive`（默认 `false`，控件卸载时自动停止）、`Volume`（`0..1`，自动钳位，双向绑定）、`IsMuted`（双向绑定）、`PlaybackRate`（`0.25..4.0`，双向绑定）、`Stretch`（默认 `Uniform`）、`Overlay`。
-- 只读可绑定依赖属性：`State`、`LastError`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`、`PresentationDiagnostics`。
-- 事件：`PlaybackStateChanged`、`PlaybackError`（均自动切回 UI 线程）、`FrameReceived`（各订阅方异常隔离）。
-- 方法：`StartAsync`、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法；显式 `StartAsync` / `StopAsync` 会自动取消挂起的异步重启）。
+- 依赖属性：`Source`、`OpenOptions`、`PresentationMode`、`PlayerFactory`（支持在 `Source` 之后通过绑定延迟注入，就绪后自动触发 `AutoPlay`）、`AutoPlay`（默认 `true`）、`KeepPlaybackAlive`（默认 `false`，控件卸载时自动停止）、`Volume`（`0..1`，自动钳位，双向绑定）、`IsMuted`（双向绑定）、`PlaybackRate`（`0.25..4.0`，双向绑定）、`IsLooping`（点播无缝循环，双向绑定）、`VideoRotation`（`Auto` 自动跟随源 `displaymatrix` 旋转或显式指定 0/90/180/270°）、`IsMirrored`（水平镜像，适合摄像头自拍预览）、`Stretch`（默认 `Uniform`）、`Overlay`。
+- 只读可绑定依赖属性：`State`（含点播结束 `Completed`）、`LastError`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`StreamInfo`、`NaturalVideoWidth`、`NaturalVideoHeight`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`、`PresentationDiagnostics`。
+- 事件：`PlaybackStateChanged`、`PlaybackCompleted`、`PlaybackError`（均自动切回 UI 线程）、`FrameReceived`（各订阅方异常隔离）。
+- 方法：`StartAsync`（`Paused` / `Completed` 状态下自动续播/重播）、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法；显式 `StartAsync` / `StopAsync` 会自动取消挂起的异步重启；多路控件共享单一 200ms 刷新调度器）。
 
 ### 7.3 Avalonia（`FrameFlux.Avalonia.MediaView`）
 
@@ -479,7 +481,7 @@ public static AppBuilder BuildAvaloniaApp() =>
 
 #### AXAML 浮层用法（注意使用 `Overlay` 属性）
 
-与 WPF 不同，Avalonia `MediaView` 继承自 `Control`，请通过显式 `Overlay` 属性放置上层控件；支持 `Background` 背景画刷，并提供与 WPF 一致的可绑定属性（`PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`State`、`LastError`、`EffectivePresentationMode`、`PresentationDiagnostics`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`）：
+与 WPF 不同，Avalonia `MediaView` 继承自 `Control`，请通过显式 `Overlay` 属性放置上层控件；支持 `Background` 背景画刷、`IsLooping`、`VideoRotation`（自动纠正源旋转角或手动 0/90/180/270°）、`IsMirrored`（水平镜像），并提供与 WPF 一致的可绑定属性（`PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`StreamInfo`、`NaturalVideoWidth`、`NaturalVideoHeight`、`State`、`LastError`、`EffectivePresentationMode`、`PresentationDiagnostics`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`）与 `PlaybackCompleted` 事件（多路控件共享单一 200ms 心跳调度器）：
 
 ```xml
 <UserControl xmlns="https://github.com/avaloniaui"

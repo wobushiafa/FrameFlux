@@ -79,6 +79,10 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     /// </summary>
     public static bool IsSupported => NativeAvailable.Value;
 
+    internal static IntPtr NativeAvCodecHandle => IsSupported ? _avCodecHandle : IntPtr.Zero;
+
+    internal static IntPtr NativeAvUtilHandle => IsSupported ? _avUtilHandle : IntPtr.Zero;
+
     /// <summary>Sets the native library directory before the first decoder is created or probed.</summary>
     public static void ConfigureNativeLibraryDirectory(string directory)
     {

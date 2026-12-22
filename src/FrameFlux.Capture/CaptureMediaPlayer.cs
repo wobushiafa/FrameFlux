@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 
 namespace FrameFlux.Capture;
 
@@ -9,6 +10,7 @@ namespace FrameFlux.Capture;
 public sealed class CaptureMediaPlayer : IMediaPlayer
 {
     private readonly CapturePlayerOptions _playerOptions;
+    private readonly ILogger? _logger;
     private readonly CaptureSessionPool _sessionPool;
     private readonly Func<CaptureFrameBufferPool, ICaptureBackend> _backendFactory;
     private readonly Func<string?, MediaOpenOptions, double, bool, ICaptureAudioLoopback?> _audioFactory;
@@ -66,6 +68,7 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
     {
         _playerOptions = options ?? new CapturePlayerOptions();
         _playerOptions.Validate();
+        _logger = _playerOptions.LoggerFactory?.CreateLogger<CaptureMediaPlayer>();
         _sessionPool = sessionPool;
         _backendFactory = backendFactory;
         _audioFactory = audioFactory;
@@ -114,6 +117,20 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
             }
 
             return lease?.Session.Diagnostics ?? MediaDiagnostics.Empty;
+        }
+    }
+
+    public MediaStreamInfo StreamInfo
+    {
+        get
+        {
+            CaptureSessionLease? lease;
+            lock (_sync)
+            {
+                lease = _sessionLease;
+            }
+
+            return lease?.Session.StreamInfo ?? MediaStreamInfo.Empty;
         }
     }
 
@@ -572,9 +589,16 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
                 }
                 catch (Exception exception)
                 {
-                    Trace.TraceWarning(
-                        "CaptureMediaPlayer FrameReceived subscriber failed: {0}",
-                        exception);
+                    if (_logger is not null)
+                    {
+                        _logger.LogWarning(exception, "CaptureMediaPlayer FrameReceived subscriber failed.");
+                    }
+                    else
+                    {
+                        Trace.TraceWarning(
+                            "CaptureMediaPlayer FrameReceived subscriber failed: {0}",
+                            exception);
+                    }
                 }
             }
         }

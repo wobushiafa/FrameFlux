@@ -13,11 +13,14 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
     private readonly Action _framePresented;
     private readonly Action _nativeOverlayUnavailable;
     private readonly SoftwareBitmapMediaOutput _softwareOutput = new();
+    private readonly VideoTransformPanel _videoTransformHost = new();
     private readonly IAvaloniaPlatformMediaOutput? _gpuOutput;
     private readonly Func<IAvaloniaPlatformMediaOutput?>? _nativeOutputFactory;
     private readonly NativeOverlayWindowHost _nativeOverlayHost;
     private IAvaloniaPlatformMediaOutput? _nativeOutput;
     private Control? _overlay;
+    private int _videoRotationDegrees;
+    private bool _isMirrored;
     private MediaVideoPresentationMode _configuredRequestedMode = MediaVideoPresentationMode.Automatic;
     private MediaVideoPresentationMode? _effectiveMode;
     private MediaVideoPresentationMode? _presentationFallbackMode;
@@ -42,7 +45,7 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             OnNativeOverlayTransparencyUnavailable);
         Surface = new Grid();
         _softwareOutput.FramePresented += OnSoftwareFramePresented;
-        Surface.Children.Add(_softwareOutput);
+        _videoTransformHost.Children.Add(_softwareOutput);
         var platformOutputs = AvaloniaPlatformMediaOutputRegistry.TryCreate();
         _gpuOutput = platformOutputs.GpuComposition;
         _nativeOutputFactory = platformOutputs.CreateNativeSurface;
@@ -51,13 +54,33 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             _gpuOutput.Surface.IsVisible = false;
             _gpuOutput.FramePresented += OnGpuFramePresented;
             _gpuOutput.PresentationFailed += OnPlatformPresentationFailed;
-            Surface.Children.Add(_gpuOutput.Surface);
+            _videoTransformHost.Children.Add(_gpuOutput.Surface);
         }
+
+        Surface.Children.Add(_videoTransformHost);
     }
 
     internal Grid Surface { get; }
 
     internal bool IsNativeOverlaySupported => _nativeOverlayHost.CanHost(out _);
+
+    internal bool HasVideoTransform => _videoRotationDegrees != 0 || _isMirrored;
+
+    internal bool SetVideoTransform(int rotationDegrees, bool isMirrored)
+    {
+        var normalized = (((rotationDegrees % 360) + 360) % 360) switch
+        {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0
+        };
+        var hadTransform = HasVideoTransform;
+        _videoRotationDegrees = normalized;
+        _isMirrored = isMirrored;
+        _videoTransformHost.SetTransform(normalized, isMirrored);
+        return hadTransform != HasVideoTransform;
+    }
 
     internal IMediaVideoOutput Configure(
         MediaOpenOptions options,
@@ -74,7 +97,8 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
             nativeSurfaceAvailable: _nativeOutputFactory is not null,
             hasOverlay: _overlay is not null,
             nativeOverlaySupported: nativeOverlaySupported,
-            nativeOverlayUnavailableReason: nativeOverlayUnavailableReason);
+            nativeOverlayUnavailableReason: nativeOverlayUnavailableReason,
+            requiresVideoTransform: HasVideoTransform);
 
         var diagnostics = _presentationFallbackMode is not null && _presentationFallbackReason is not null
             ? $"{requestedMode} -> {plan.EffectiveMode} ({_presentationFallbackReason})"

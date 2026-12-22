@@ -12,7 +12,8 @@
 
 ## 音视频解码与输出后端
 
-- **音频**：当前内置零分配 `G711Decoder`（支持 PCMA 与 PCMU）。默认输出分别为 Windows `waveOut`、Linux `ALSA` 与 Android `AudioTrack`；如需自定义音频设备或管线，可通过 `WebRtcPlayerOptions.AudioOutput` 注入自定义 `IWebRtcAudioOutput`（或使用 `NullWebRtcAudioOutput.Instance`）。
+- **音频**：支持 **Opus**（内置 `FfmpegWebRtcOpusAudioDecoder` 复用已加载的 FFmpeg `libavcodec`，也可通过 `WebRtcPlayerOptions.AudioDecoder` 注入自定义 `IWebRtcAudioDecoder`）与零分配 `G711Decoder`（PCMA / PCMU），并支持 `MediaAudioOptions.GainDecibels`、`OutputDeviceId` 与 `BufferDuration`。默认输出分别为 Windows `waveOut`、Linux `ALSA` 与 Android `AudioTrack`，也可通过 `WebRtcPlayerOptions.AudioOutput` 注入自定义 `IWebRtcAudioOutput`（或使用 `NullWebRtcAudioOutput.Instance`）。
+- **自动重连、同源共享与日志**：支持遵循 `MediaNetworkOptions.Reconnect` 的指数退避断线重连、`MediaSessionSharingMode.Shared` 多视图同源连接共享、`MediaVideoOptions.MaximumWidth/Height/MaximumFrameRate` 约束、`MediaStreamInfo` 流元数据，以及通过 `WebRtcPlayerOptions.LoggerFactory` 接入标准 `ILogger`。
 - **Android 视频**：H.264 与 H.265 优先通过 Android `MediaCodec` 直出至 `IAndroidVideoSurfaceOutput`（硬件不可用时在 `HardwarePreferred` 下自动回退软件或 FFmpeg）；VP8、VP9、AV1 与 JPEG 使用 FFmpeg 或自定义 `IWebRtcVideoDecoder`。
 - **桌面端视频**：H.264、H.265、VP8、VP9、AV1 与 JPEG 通过 `FfmpegWebRtcVideoDecoder`（需可加载的原生 FFmpeg 库，Windows 支持 D3D11VA 直出 `D3D11Texture`）或自定义 `IWebRtcVideoDecoder` 解码。
 - 支持目标框架：`net8.0`、`netstandard2.1` 与 `net10.0-android`（API 24+）。

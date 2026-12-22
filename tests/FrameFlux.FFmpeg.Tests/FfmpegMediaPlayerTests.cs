@@ -407,6 +407,77 @@ public sealed class FfmpegMediaPlayerTests
     }
 
     [Fact]
+    public async Task FfmpegMediaPlayer_IsLooping_CompletedReplay_AndStreamInfo_WorkAsExpected()
+    {
+        var factory = new FakeMediaSessionFactory();
+        await using var player = new FfmpegMediaPlayer(factory);
+
+        await player.OpenAsync(MediaSource.Parse("rtsp://camera/live"));
+        Assert.False(player.Capabilities.CanLoop);
+        Assert.Throws<NotSupportedException>(() => player.IsLooping = true);
+
+        var tempFile = Path.GetTempFileName();
+        try
+        {
+            await player.OpenAsync(MediaSource.FromFile(tempFile));
+            Assert.True(player.Capabilities.CanLoop);
+            player.IsLooping = true;
+            Assert.True(player.IsLooping);
+
+            await player.PlayAsync();
+            var session = (FakeMediaSession)factory.LastSession!;
+            Assert.True(session.IsLooping);
+            Assert.Equal(1920, player.StreamInfo.VideoWidth);
+            Assert.Equal(1080, player.StreamInfo.VideoHeight);
+
+            session.EmitCompleted();
+            Assert.Equal(MediaPlaybackState.Completed, player.State);
+
+            await player.PlayAsync();
+            Assert.Equal(TimeSpan.Zero, session.LastSeekPosition);
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Theory]
+    [InlineData(0d, 0)]
+    [InlineData(90d, 90)]
+    [InlineData(-90d, 270)]
+    [InlineData(180d, 180)]
+    [InlineData(-180d, 180)]
+    [InlineData(270d, 270)]
+    [InlineData(360d, 0)]
+    [InlineData(double.NaN, 0)]
+    public void FFmpegAbi_NormalizeRotationDegrees_MapsAnglesToRightAngles(double input, int expected)
+    {
+        Assert.Equal(expected, FFmpegAbi.NormalizeRotationDegrees(input));
+    }
+
+    [Fact]
+    public void MediaPresentationPolicy_NativeSurfaceWithVideoTransform_FallsBackToGpuComposition()
+    {
+        var plan = FrameFlux.Presentation.MediaPresentationPolicy.Resolve(
+            MediaVideoPresentationMode.NativeSurface,
+            new MediaOpenOptions(),
+            gpuCompositionAvailable: true,
+            nativeSurfaceAvailable: true,
+            hasOverlay: false,
+            nativeOverlaySupported: true,
+            requiresVideoTransform: true);
+
+        Assert.Equal(MediaVideoPresentationMode.GpuComposition, plan.EffectiveMode);
+        Assert.True(plan.IsFallback);
+        Assert.Contains("rotation/mirroring", plan.Diagnostics, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(90, FrameFlux.Presentation.MediaPresentationPolicy.ResolveEffectiveRotationDegrees(MediaVideoRotation.Auto, 90));
+        Assert.Equal(270, FrameFlux.Presentation.MediaPresentationPolicy.ResolveEffectiveRotationDegrees(MediaVideoRotation.Degrees270, 90));
+        Assert.Equal(0, FrameFlux.Presentation.MediaPresentationPolicy.ResolveEffectiveRotationDegrees(MediaVideoRotation.Degrees0, 180));
+    }
+
+    [Fact]
     public async Task GenericPlayer_KeepsSnapshotsWhenRequestedGpuModeFallsBackToSoftware()
     {
         await using var player = new FfmpegMediaPlayer(new FakeMediaSessionFactory())
@@ -578,6 +649,12 @@ public sealed class FfmpegMediaPlayerTests
                 "Test error.",
                 IsRecoverable: true,
                 Exception: null)));
+
+        public bool IsLooping { get; set; }
+
+        public MediaStreamInfo StreamInfo => new(1920, 1080, 30d, "h264", "aac", 48000, 2, 0);
+
+        internal void EmitCompleted() => TransitionTo(MediaPlaybackState.Completed);
 
         public ValueTask SetPausedAsync(bool paused, CancellationToken cancellationToken = default)
         {

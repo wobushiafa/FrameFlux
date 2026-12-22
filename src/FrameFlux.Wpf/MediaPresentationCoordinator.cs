@@ -17,10 +17,17 @@ internal sealed class MediaPresentationCoordinator : IDisposable
     private readonly Action _nativeOverlayUnavailable;
     private readonly SoftwareBitmapMediaOutput _softwareOutput = new();
     private readonly D3D11ImageMediaOutput _compositedOutput = new();
+    private readonly Grid _videoTransformHost = new()
+    {
+        ClipToBounds = true,
+        IsHitTestVisible = false
+    };
     private readonly D3D11SwapChainPresenter _nativePresenter = new();
     private readonly NativeOverlayWindowHost _nativeOverlayHost;
     private readonly List<UIElement> _hostedOverlayChildren = [];
     private UIElement? _overlayPropertyElement;
+    private int _videoRotationDegrees;
+    private bool _isMirrored;
     private MediaVideoPresentationMode _configuredRequestedMode = MediaVideoPresentationMode.Automatic;
     private MediaVideoPresentationMode? _effectiveMode;
     private MediaVideoPresentationMode? _presentationFallbackMode;
@@ -48,11 +55,12 @@ internal sealed class MediaPresentationCoordinator : IDisposable
             ownerGrid,
             OnNativeOverlayUnavailable);
         _softwareOutput.FramePresented += OnSoftwareFramePresented;
-        _videoSurfaceHost.Children.Add(_softwareOutput);
+        _videoTransformHost.Children.Add(_softwareOutput);
         _compositedOutput.Visibility = Visibility.Collapsed;
         _compositedOutput.FramePresented += OnCompositedFramePresented;
         _compositedOutput.PresentationFailed += OnCompositedPresentationFailed;
-        _videoSurfaceHost.Children.Add(_compositedOutput);
+        _videoTransformHost.Children.Add(_compositedOutput);
+        _videoSurfaceHost.Children.Add(_videoTransformHost);
         _nativePresenter.Visibility = Visibility.Collapsed;
         _nativePresenter.FramePresented += OnNativeFramePresented;
         _nativePresenter.PresentationFailed += OnNativePresentationFailed;
@@ -62,6 +70,45 @@ internal sealed class MediaPresentationCoordinator : IDisposable
     internal bool IsReparentingOverlays => _isReparentingOverlays;
 
     internal bool IsNativeOverlaySupported => _nativeOverlayHost.CanHost(out _);
+
+    internal bool HasVideoTransform => _videoRotationDegrees != 0 || _isMirrored;
+
+    internal bool SetVideoTransform(int rotationDegrees, bool isMirrored)
+    {
+        var normalized = (((rotationDegrees % 360) + 360) % 360) switch
+        {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0
+        };
+        var hadTransform = HasVideoTransform;
+        _videoRotationDegrees = normalized;
+        _isMirrored = isMirrored;
+
+        if (normalized == 0 && !isMirrored)
+        {
+            _videoTransformHost.LayoutTransform = Transform.Identity;
+        }
+        else
+        {
+            var group = new TransformGroup();
+            if (isMirrored)
+            {
+                group.Children.Add(new ScaleTransform(-1d, 1d));
+            }
+
+            if (normalized != 0)
+            {
+                group.Children.Add(new RotateTransform(normalized));
+            }
+
+            group.Freeze();
+            _videoTransformHost.LayoutTransform = group;
+        }
+
+        return hadTransform != HasVideoTransform;
+    }
 
     internal IMediaVideoOutput Configure(
         MediaOpenOptions options,
@@ -79,7 +126,8 @@ internal sealed class MediaPresentationCoordinator : IDisposable
             nativeSurfaceAvailable: isWindows,
             hasOverlay: HasOverlayChildren(),
             nativeOverlaySupported: nativeOverlaySupported,
-            nativeOverlayUnavailableReason: nativeOverlayUnavailableReason);
+            nativeOverlayUnavailableReason: nativeOverlayUnavailableReason,
+            requiresVideoTransform: HasVideoTransform);
 
         var diagnostics = _presentationFallbackMode is not null && _presentationFallbackReason is not null
             ? $"{requestedMode} -> {plan.EffectiveMode} ({_presentationFallbackReason})"

@@ -12,6 +12,7 @@ internal sealed class MediaPlaybackController : IAsyncDisposable
     private MediaPlaybackError? _lastError;
     private MediaDiagnostics _diagnostics = MediaDiagnostics.Empty;
     private double _playbackRate = 1d;
+    private bool _isLooping;
     private double _volume = 1d;
     private bool _isMuted;
     private bool _disposed;
@@ -35,6 +36,21 @@ internal sealed class MediaPlaybackController : IAsyncDisposable
     public TimeSpan? Duration => _player?.Duration;
 
     public MediaCapabilities Capabilities => _player?.Capabilities ?? MediaCapabilities.None;
+
+    public MediaStreamInfo StreamInfo => _player?.StreamInfo ?? MediaStreamInfo.Empty;
+
+    public bool IsLooping
+    {
+        get => _player?.IsLooping ?? _isLooping;
+        set
+        {
+            _isLooping = value;
+            if (_player is not null)
+            {
+                _player.IsLooping = value;
+            }
+        }
+    }
 
     public double PlaybackRate
     {
@@ -181,6 +197,17 @@ internal sealed class MediaPlaybackController : IAsyncDisposable
                     else
                     {
                         _playbackRate = 1d;
+                    }
+                }
+                if (_isLooping)
+                {
+                    if (player.Capabilities.CanLoop)
+                    {
+                        player.IsLooping = true;
+                    }
+                    else
+                    {
+                        _isLooping = false;
                     }
                 }
                 await player.PlayAsync(cancellationToken).ConfigureAwait(false);

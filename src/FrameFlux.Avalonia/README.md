@@ -21,7 +21,7 @@ AppBuilder.Configure<App>()
 
 ## 注入播放工厂与策略配置
 
-控件本身不绑定特定引擎，开始播放前需先设置 `PlayerFactory`（如 `FfmpegMediaPlayerFactory`、`WebRtcMediaPlayerFactory`、`CaptureMediaPlayerFactory` 或 `RoutingMediaPlayerFactory`）；即使在绑定场景中 `Source` 先于 `PlayerFactory` 赋值，控件也会静默等待 `PlayerFactory` 就绪后自动触发 `AutoPlay`。此外，控件支持 `Background` 画刷，并将 `PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics` 等状态均作为可绑定属性暴露：
+控件本身不绑定特定引擎，开始播放前需先设置 `PlayerFactory`（如 `FfmpegMediaPlayerFactory`、`WebRtcMediaPlayerFactory`、`CaptureMediaPlayerFactory` 或 `RoutingMediaPlayerFactory`）；即使在绑定场景中 `Source` 先于 `PlayerFactory` 赋值，控件也会静默等待 `PlayerFactory` 就绪后自动触发 `AutoPlay`。此外，控件支持 `Background`、`IsLooping`、`VideoRotation`（自动纠正源旋转角或显式 0/90/180/270°）、`IsMirrored`（水平镜像）、`PlaybackCompleted` 事件，并将 `PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`StreamInfo`、`NaturalVideoWidth`、`NaturalVideoHeight` 均作为可绑定属性暴露（多路控件共享单一 200ms 心跳调度器）：
 
 ```csharp
 Player.PlayerFactory = new FfmpegMediaPlayerFactory();

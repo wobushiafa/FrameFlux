@@ -20,6 +20,7 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
     private TimeSpan _position;
     private TimeSpan? _duration;
     private double _playbackRate = 1d;
+    private bool _isLooping;
     private double _volume = 1d;
     private bool _isMuted;
     private IMediaVideoOutput? _videoOutput;
@@ -94,6 +95,52 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
             }
 
             return session is null ? diagnostics : session.Diagnostics;
+        }
+    }
+
+    public MediaStreamInfo StreamInfo
+    {
+        get
+        {
+            IFfmpegMediaSession? session;
+            lock (_sync)
+            {
+                session = _session;
+            }
+
+            return session?.StreamInfo ?? MediaStreamInfo.Empty;
+        }
+    }
+
+    public bool IsLooping
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _isLooping;
+            }
+        }
+        set
+        {
+            IFfmpegMediaSession? session;
+            lock (_sync)
+            {
+                ThrowIfDisposed();
+                if (_source is not null && !FfmpegSource.IsSeekable(_source.Uri) && value)
+                {
+                    throw new NotSupportedException(
+                        "Live sources do not support looping playback.");
+                }
+
+                _isLooping = value;
+                session = _session;
+            }
+
+            if (session is not null)
+            {
+                session.IsLooping = value;
+            }
         }
     }
 
@@ -329,6 +376,7 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
                 if (!isSeekable)
                 {
                     _playbackRate = 1d;
+                    _isLooping = false;
                 }
                 _capabilities = new MediaCapabilities(
                     IsLive: !isSeekable,
@@ -370,13 +418,20 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
         {
             ThrowIfDisposed();
             IFfmpegMediaSession? pausedSession;
+            IFfmpegMediaSession? completedSession;
             lock (_sync)
             {
                 pausedSession = _state == MediaPlaybackState.Paused ? _session : null;
+                completedSession = _state == MediaPlaybackState.Completed ? _session : null;
             }
             if (pausedSession is not null)
             {
                 await pausedSession.SetPausedAsync(false, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            if (completedSession is not null)
+            {
+                await completedSession.SeekAsync(TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -386,6 +441,7 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
             double volume;
             bool muted;
             double playbackRate;
+            bool isLooping;
             IMediaVideoOutput? videoOutput;
             lock (_sync)
             {
@@ -404,6 +460,7 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
                 volume = _volume;
                 muted = _isMuted;
                 playbackRate = _playbackRate;
+                isLooping = _isLooping;
                 videoOutput = _videoOutput;
             }
 
@@ -411,6 +468,10 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
             cancellationToken.ThrowIfCancellationRequested();
             var session = _sessionFactory.Create(source, options, volume, muted, videoOutput);
             session.PlaybackRate = playbackRate;
+            if (isLooping && FfmpegSource.IsSeekable(source.Uri))
+            {
+                session.IsLooping = true;
+            }
             session.StateChanged += OnSessionStateChanged;
             session.Error += OnSessionError;
             lock (_sync)

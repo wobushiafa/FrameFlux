@@ -14,6 +14,9 @@ public sealed class WebRtcWaveOutAudioOutput : IWebRtcAudioOutput
     private readonly object _sync = new();
     private WaveOutEvent? _output;
     private BufferedWaveProvider? _provider;
+    private TimeSpan _configuredBufferDuration = TimeSpan.FromMilliseconds(500);
+    private string? _outputDeviceId;
+    private string? _lastError;
     private int _sampleRate;
     private int _channels;
     private double _volume = 1d;
@@ -21,6 +24,45 @@ public sealed class WebRtcWaveOutAudioOutput : IWebRtcAudioOutput
     private bool _disposed;
 
     public bool IsSupported => OperatingSystem.IsWindows();
+
+    internal MediaAudioDiagnostics Diagnostics
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return new MediaAudioDiagnostics(
+                    Backend: "WaveOut",
+                    OutputDeviceId: _outputDeviceId,
+                    OutputDeviceName: _outputDeviceId is null ? "Default" : $"Device #{_outputDeviceId}",
+                    SampleRate: _sampleRate,
+                    Channels: _channels,
+                    ConfiguredBufferDuration: _configuredBufferDuration,
+                    QueuedDuration: _provider?.BufferedDuration ?? TimeSpan.Zero,
+                    IsOperational: _output is not null && !_disposed,
+                    RecoveryCount: 0,
+                    LastError: _lastError);
+            }
+        }
+    }
+
+    internal void Configure(string? outputDeviceId, TimeSpan bufferDuration)
+    {
+        lock (_sync)
+        {
+            var normalizedBuffer = bufferDuration >= TimeSpan.FromMilliseconds(10)
+                ? bufferDuration
+                : TimeSpan.FromMilliseconds(500);
+            var changed = !string.Equals(_outputDeviceId, outputDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                          _configuredBufferDuration != normalizedBuffer;
+            _outputDeviceId = outputDeviceId;
+            _configuredBufferDuration = normalizedBuffer;
+            if (changed && _output is not null)
+            {
+                ReleaseBackendUnsafe();
+            }
+        }
+    }
 
     public void EnsureFormat(int sampleRate, int channels)
     {
@@ -48,15 +90,25 @@ public sealed class WebRtcWaveOutAudioOutput : IWebRtcAudioOutput
 
             try
             {
+                var bufferMs = Math.Clamp((int)_configuredBufferDuration.TotalMilliseconds, 50, 2000);
                 var provider = new BufferedWaveProvider(new WaveFormat(sampleRate, 16, channels))
                 {
-                    BufferDuration = TimeSpan.FromMilliseconds(500),
+                    BufferDuration = TimeSpan.FromMilliseconds(Math.Max(bufferMs * 2, 250)),
                     DiscardOnBufferOverflow = true,
                     ReadFully = true
                 };
+                var deviceNumber = -1;
+                if (!string.IsNullOrWhiteSpace(_outputDeviceId) &&
+                    int.TryParse(_outputDeviceId, out var parsedDevice) &&
+                    parsedDevice >= -1)
+                {
+                    deviceNumber = parsedDevice;
+                }
+
                 var output = new WaveOutEvent
                 {
-                    DesiredLatency = 100,
+                    DeviceNumber = deviceNumber,
+                    DesiredLatency = Math.Clamp(bufferMs, 40, 500),
                     NumberOfBuffers = 3
                 };
                 output.Init(provider);
@@ -66,10 +118,12 @@ public sealed class WebRtcWaveOutAudioOutput : IWebRtcAudioOutput
                 _channels = channels;
                 _provider = provider;
                 _output = output;
+                _lastError = null;
                 output.Play();
             }
-            catch
+            catch (Exception exception)
             {
+                _lastError = exception.Message;
                 ReleaseBackendUnsafe();
             }
         }

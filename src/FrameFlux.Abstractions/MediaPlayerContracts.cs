@@ -22,6 +22,18 @@ public interface IMediaPlayer : IAsyncDisposable
         }
     }
 
+    bool IsLooping
+    {
+        get => false;
+        set
+        {
+            if (value)
+                throw new NotSupportedException("This media player does not support looping playback.");
+        }
+    }
+
+    MediaStreamInfo StreamInfo => MediaStreamInfo.Empty;
+
     double Volume { get; set; }
 
     bool IsMuted { get; set; }
@@ -273,7 +285,22 @@ public sealed record MediaCapabilities(
     bool CanChangePlaybackRate,
     bool CanCaptureSnapshots)
 {
+    public bool CanLoop => !IsLive && CanSeek;
+
     public static MediaCapabilities None { get; } = new(false, false, false, false, false);
+}
+
+public sealed record MediaStreamInfo(
+    int VideoWidth,
+    int VideoHeight,
+    double VideoFrameRate,
+    string? VideoCodec,
+    string? AudioCodec,
+    int AudioSampleRate,
+    int AudioChannels,
+    int VideoRotationDegrees = 0)
+{
+    public static MediaStreamInfo Empty { get; } = new(0, 0, 0d, null, null, 0, 0, 0);
 }
 
 public enum MediaPixelFormat

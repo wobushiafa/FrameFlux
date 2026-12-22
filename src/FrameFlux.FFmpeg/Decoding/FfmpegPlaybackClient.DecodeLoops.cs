@@ -104,17 +104,46 @@ internal sealed partial class FfmpegPlaybackClient
 
             if (!_isLive)
             {
+                if (Volatile.Read(ref _isLooping) != 0 &&
+                    platformDecoder is ISeekablePlatformVideoDecoder loopingDecoder)
+                {
+                    loopingDecoder.Seek(TimeSpan.Zero);
+                    Interlocked.Exchange(ref _positionTicks, 0);
+                    audioPlayback?.Reset();
+                    _playbackSynchronizer.ResetSession();
+                    continue;
+                }
+
+                if (Duration is { } completedDuration)
+                {
+                    Interlocked.Exchange(ref _positionTicks, completedDuration.Ticks);
+                }
+
+                RaiseConnectionStateChanged(PlaybackConnectionState.Completed);
                 while (_isRunning &&
                        !threadCancellationTokenSource.IsCancellationRequested &&
-                       Volatile.Read(ref _pendingSeek) is null)
+                       Volatile.Read(ref _pendingSeek) is null &&
+                       Volatile.Read(ref _isLooping) == 0)
                 {
                     cancellationToken.WaitHandle.WaitOne(25);
                 }
 
-                if (platformDecoder is ISeekablePlatformVideoDecoder endedDecoder &&
-                    ProcessPendingSeek(endedDecoder))
+                if (!_isRunning || threadCancellationTokenSource.IsCancellationRequested)
                 {
+                    return DecodeLoopOutcome.Terminate;
+                }
+
+                if (platformDecoder is ISeekablePlatformVideoDecoder endedDecoder)
+                {
+                    if (!ProcessPendingSeek(endedDecoder) && Volatile.Read(ref _isLooping) != 0)
+                    {
+                        endedDecoder.Seek(TimeSpan.Zero);
+                        Interlocked.Exchange(ref _positionTicks, 0);
+                    }
+
+                    audioPlayback?.Reset();
                     _playbackSynchronizer.ResetSession();
+                    RaiseConnectionStateChanged(PlaybackConnectionState.Connected);
                 }
                 continue;
             }
@@ -244,9 +273,25 @@ internal sealed partial class FfmpegPlaybackClient
                     continue;
                 }
 
+                if (Volatile.Read(ref _isLooping) != 0)
+                {
+                    decoder.Seek(TimeSpan.Zero);
+                    Interlocked.Exchange(ref _positionTicks, 0);
+                    audioPlayback?.Reset();
+                    _playbackSynchronizer.ResetSession();
+                    continue;
+                }
+
+                if (Duration is { } completedDuration)
+                {
+                    Interlocked.Exchange(ref _positionTicks, completedDuration.Ticks);
+                }
+
+                RaiseConnectionStateChanged(PlaybackConnectionState.Completed);
                 while (_isRunning &&
                        !threadCancellationTokenSource.IsCancellationRequested &&
-                       Volatile.Read(ref _pendingSeek) is null)
+                       Volatile.Read(ref _pendingSeek) is null &&
+                       Volatile.Read(ref _isLooping) == 0)
                 {
                     cancellationToken.WaitHandle.WaitOne(25);
                 }
@@ -256,8 +301,15 @@ internal sealed partial class FfmpegPlaybackClient
                     return DecodeLoopOutcome.Terminate;
                 }
 
-                _ = ProcessPendingSeek(decoder);
+                if (!ProcessPendingSeek(decoder) && Volatile.Read(ref _isLooping) != 0)
+                {
+                    decoder.Seek(TimeSpan.Zero);
+                    Interlocked.Exchange(ref _positionTicks, 0);
+                }
+
+                audioPlayback?.Reset();
                 _playbackSynchronizer.ResetSession();
+                RaiseConnectionStateChanged(PlaybackConnectionState.Connected);
                 continue;
             }
 

@@ -36,6 +36,27 @@ public sealed class MediaView : Grid, IAsyncDisposable
             typeof(MediaView),
             new FrameworkPropertyMetadata(MediaDiagnostics.Empty));
 
+    private static readonly DependencyPropertyKey StreamInfoPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(StreamInfo),
+            typeof(MediaStreamInfo),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(MediaStreamInfo.Empty));
+
+    private static readonly DependencyPropertyKey NaturalVideoWidthPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(NaturalVideoWidth),
+            typeof(int),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(0));
+
+    private static readonly DependencyPropertyKey NaturalVideoHeightPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(NaturalVideoHeight),
+            typeof(int),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(0));
+
     private static readonly DependencyPropertyKey StatePropertyKey =
         DependencyProperty.RegisterReadOnly(
             nameof(State),
@@ -155,6 +176,34 @@ public sealed class MediaView : Grid, IAsyncDisposable
                 OnPlaybackRateChanged),
             IsValidPlaybackRate);
 
+    public static readonly DependencyProperty IsLoopingProperty =
+        DependencyProperty.Register(
+            nameof(IsLooping),
+            typeof(bool),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(
+                false,
+                FrameworkPropertyMetadataOptions.BindsTwoWayByDefault,
+                OnIsLoopingChanged));
+
+    public static readonly DependencyProperty VideoRotationProperty =
+        DependencyProperty.Register(
+            nameof(VideoRotation),
+            typeof(MediaVideoRotation),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(
+                MediaVideoRotation.Auto,
+                OnVideoTransformChanged));
+
+    public static readonly DependencyProperty IsMirroredProperty =
+        DependencyProperty.Register(
+            nameof(IsMirrored),
+            typeof(bool),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(
+                false,
+                OnVideoTransformChanged));
+
     public static readonly DependencyProperty StretchProperty =
         DependencyProperty.Register(
             nameof(Stretch),
@@ -180,6 +229,12 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     public static readonly DependencyProperty DiagnosticsProperty = DiagnosticsPropertyKey.DependencyProperty;
 
+    public static readonly DependencyProperty StreamInfoProperty = StreamInfoPropertyKey.DependencyProperty;
+
+    public static readonly DependencyProperty NaturalVideoWidthProperty = NaturalVideoWidthPropertyKey.DependencyProperty;
+
+    public static readonly DependencyProperty NaturalVideoHeightProperty = NaturalVideoHeightPropertyKey.DependencyProperty;
+
     public static readonly DependencyProperty StateProperty = StatePropertyKey.DependencyProperty;
 
     public static readonly DependencyProperty LastErrorProperty = LastErrorPropertyKey.DependencyProperty;
@@ -198,22 +253,20 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     private readonly MediaPlaybackController _playback = new();
     private readonly Grid _videoSurfaceHost = new();
+    private readonly Action _refreshSnapshotAction;
     private readonly MediaPresentationCoordinator _presentation;
     private EventHandler<MediaVideoFrame>? _frameReceived;
-    private readonly DispatcherTimer _diagnosticsTimer = new()
-    {
-        Interval = TimeSpan.FromMilliseconds(200)
-    };
     private CancellationTokenSource? _restartCancellation;
     private bool _presentationReady;
     private bool _hasOverlayChildren;
     private bool _syncingPlaybackRate;
+    private bool _syncingIsLooping;
     private bool _isLoaded;
     private bool _disposed;
 
     public MediaView()
     {
-        _diagnosticsTimer.Tick += (_, _) => RefreshPlaybackSnapshot();
+        _refreshSnapshotAction = RefreshPlaybackSnapshot;
         _playback.StateChanged += OnPlayerStateChanged;
         _playback.Error += OnPlayerError;
         Loaded += OnLoaded;
@@ -299,6 +352,24 @@ public sealed class MediaView : Grid, IAsyncDisposable
         }
     }
 
+    public bool IsLooping
+    {
+        get => (bool)GetValue(IsLoopingProperty);
+        set => SetValue(IsLoopingProperty, value);
+    }
+
+    public MediaVideoRotation VideoRotation
+    {
+        get => (MediaVideoRotation)GetValue(VideoRotationProperty);
+        set => SetValue(VideoRotationProperty, value);
+    }
+
+    public bool IsMirrored
+    {
+        get => (bool)GetValue(IsMirroredProperty);
+        set => SetValue(IsMirroredProperty, value);
+    }
+
     public Stretch Stretch
     {
         get => (Stretch)GetValue(StretchProperty);
@@ -319,6 +390,12 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     public MediaDiagnostics Diagnostics => (MediaDiagnostics)GetValue(DiagnosticsProperty);
 
+    public MediaStreamInfo StreamInfo => (MediaStreamInfo)GetValue(StreamInfoProperty);
+
+    public int NaturalVideoWidth => (int)GetValue(NaturalVideoWidthProperty);
+
+    public int NaturalVideoHeight => (int)GetValue(NaturalVideoHeightProperty);
+
     public MediaPlaybackState State => (MediaPlaybackState)GetValue(StateProperty);
 
     public MediaPlaybackError? LastError => (MediaPlaybackError?)GetValue(LastErrorProperty);
@@ -334,6 +411,8 @@ public sealed class MediaView : Grid, IAsyncDisposable
     public string PresentationDiagnostics => (string)GetValue(PresentationDiagnosticsProperty);
 
     public event EventHandler<MediaPlaybackStateChangedEventArgs>? PlaybackStateChanged;
+
+    public event EventHandler? PlaybackCompleted;
 
     public event EventHandler<MediaPlaybackErrorEventArgs>? PlaybackError;
 
@@ -400,7 +479,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
         }
 
         _disposed = true;
-        _diagnosticsTimer.Stop();
+        MediaViewRefreshScheduler.Unregister(Dispatcher, _refreshSnapshotAction);
         CancelPendingRestart();
         Loaded -= OnLoaded;
         Unloaded -= OnUnloaded;
@@ -548,6 +627,24 @@ public sealed class MediaView : Grid, IAsyncDisposable
         }
     }
 
+    private static void OnIsLoopingChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        var view = (MediaView)sender;
+        if (!view._syncingIsLooping)
+        {
+            view._playback.IsLooping = (bool)args.NewValue;
+        }
+    }
+
+    private static void OnVideoTransformChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        var view = (MediaView)sender;
+        if (view._presentationReady && !view._disposed)
+        {
+            view.ApplyVideoTransform(allowRestartForNativeSurface: true);
+        }
+    }
+
     private static bool IsValidPlaybackRate(object value) =>
         value is double rate && double.IsFinite(rate) && rate is >= 0.25d and <= 4d;
 
@@ -571,7 +668,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     private async ValueTask StartCoreAsync(CancellationToken cancellationToken)
     {
-        if (State == MediaPlaybackState.Paused)
+        if (State is MediaPlaybackState.Paused or MediaPlaybackState.Completed)
         {
             await _playback.ResumeAsync(cancellationToken);
             RefreshPlaybackSnapshot();
@@ -579,6 +676,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
         }
 
         _presentation.Reset();
+        ApplyVideoTransform(allowRestartForNativeSurface: false);
         var options = OpenOptions;
         var output = _presentation.Configure(
             options,
@@ -587,6 +685,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
         _playback.Volume = Volume;
         _playback.IsMuted = IsMuted;
         _playback.PlaybackRate = PlaybackRate;
+        _playback.IsLooping = IsLooping;
         await _playback.StartAsync(
             PlayerFactory,
             Source,
@@ -716,11 +815,11 @@ public sealed class MediaView : Grid, IAsyncDisposable
                 SetState(args.NewState);
                 if (args.NewState is MediaPlaybackState.Playing or MediaPlaybackState.Paused or MediaPlaybackState.Buffering)
                 {
-                    _diagnosticsTimer.Start();
+                    MediaViewRefreshScheduler.Register(Dispatcher, _refreshSnapshotAction);
                 }
                 else
                 {
-                    _diagnosticsTimer.Stop();
+                    MediaViewRefreshScheduler.Unregister(Dispatcher, _refreshSnapshotAction);
                 }
             }));
 
@@ -737,6 +836,11 @@ public sealed class MediaView : Grid, IAsyncDisposable
         SetValue(PositionPropertyKey, _playback.Position);
         SetValue(DurationPropertyKey, _playback.Duration);
         SetValue(CapabilitiesPropertyKey, _playback.Capabilities);
+        var streamInfo = _playback.StreamInfo;
+        SetValue(StreamInfoPropertyKey, streamInfo);
+        SetValue(NaturalVideoWidthPropertyKey, streamInfo.VideoWidth);
+        SetValue(NaturalVideoHeightPropertyKey, streamInfo.VideoHeight);
+        ApplyVideoTransform(allowRestartForNativeSurface: true);
         var effectiveRate = _playback.PlaybackRate;
         if (Math.Abs(PlaybackRate - effectiveRate) > 0.0001d)
         {
@@ -749,6 +853,37 @@ public sealed class MediaView : Grid, IAsyncDisposable
             {
                 _syncingPlaybackRate = false;
             }
+        }
+
+        var effectiveLooping = _playback.IsLooping;
+        if (IsLooping != effectiveLooping)
+        {
+            _syncingIsLooping = true;
+            try
+            {
+                SetCurrentValue(IsLoopingProperty, effectiveLooping);
+            }
+            finally
+            {
+                _syncingIsLooping = false;
+            }
+        }
+    }
+
+    private void ApplyVideoTransform(bool allowRestartForNativeSurface)
+    {
+        var effectiveDegrees = MediaPresentationPolicy.ResolveEffectiveRotationDegrees(
+            VideoRotation,
+            StreamInfo.VideoRotationDegrees);
+        var transformPresenceChanged = _presentation.SetVideoTransform(effectiveDegrees, IsMirrored);
+        if (allowRestartForNativeSurface &&
+            transformPresenceChanged &&
+            _presentation.HasVideoTransform &&
+            EffectivePresentationMode == MediaVideoPresentationMode.NativeSurface &&
+            _isLoaded &&
+            (AutoPlay || _playback.HasPlayer))
+        {
+            ScheduleRestart();
         }
     }
 
@@ -850,6 +985,10 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
         SetValue(StatePropertyKey, state);
         PlaybackStateChanged?.Invoke(this, new MediaPlaybackStateChangedEventArgs(oldState, state));
+        if (state == MediaPlaybackState.Completed)
+        {
+            PlaybackCompleted?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private void ReportError(MediaPlaybackError error)

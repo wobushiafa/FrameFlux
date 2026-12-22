@@ -48,6 +48,19 @@ public sealed class MediaView : Control, IAsyncDisposable
             defaultBindingMode: BindingMode.TwoWay,
             validate: static value => double.IsFinite(value) && value is >= 0.25d and <= 4d);
 
+    public static readonly StyledProperty<bool> IsLoopingProperty =
+        AvaloniaProperty.Register<MediaView, bool>(
+            nameof(IsLooping),
+            defaultBindingMode: BindingMode.TwoWay);
+
+    public static readonly StyledProperty<MediaVideoRotation> VideoRotationProperty =
+        AvaloniaProperty.Register<MediaView, MediaVideoRotation>(
+            nameof(VideoRotation),
+            MediaVideoRotation.Auto);
+
+    public static readonly StyledProperty<bool> IsMirroredProperty =
+        AvaloniaProperty.Register<MediaView, bool>(nameof(IsMirrored));
+
     public static readonly StyledProperty<Stretch> StretchProperty =
         AvaloniaProperty.Register<MediaView, Stretch>(nameof(Stretch), Stretch.Uniform);
 
@@ -72,6 +85,21 @@ public sealed class MediaView : Control, IAsyncDisposable
         AvaloniaProperty.RegisterDirect<MediaView, MediaDiagnostics>(
             nameof(Diagnostics),
             view => view.Diagnostics);
+
+    public static readonly DirectProperty<MediaView, MediaStreamInfo> StreamInfoProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, MediaStreamInfo>(
+            nameof(StreamInfo),
+            view => view.StreamInfo);
+
+    public static readonly DirectProperty<MediaView, int> NaturalVideoWidthProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, int>(
+            nameof(NaturalVideoWidth),
+            view => view.NaturalVideoWidth);
+
+    public static readonly DirectProperty<MediaView, int> NaturalVideoHeightProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, int>(
+            nameof(NaturalVideoHeight),
+            view => view.NaturalVideoHeight);
 
     public static readonly DirectProperty<MediaView, MediaPlaybackState> StateProperty =
         AvaloniaProperty.RegisterDirect<MediaView, MediaPlaybackState>(nameof(State), view => view.State);
@@ -100,10 +128,7 @@ public sealed class MediaView : Control, IAsyncDisposable
             view => view.PresentationDiagnostics);
 
     private readonly MediaPlaybackController _playback = new();
-    private readonly DispatcherTimer _diagnosticsTimer = new()
-    {
-        Interval = TimeSpan.FromMilliseconds(200)
-    };
+    private readonly Action _refreshSnapshotAction;
     private readonly MediaPresentationCoordinator _presentation;
     private EventHandler<MediaVideoFrame>? _frameReceived;
     private CancellationTokenSource? _restartCancellation;
@@ -111,6 +136,9 @@ public sealed class MediaView : Control, IAsyncDisposable
     private TimeSpan? _duration;
     private MediaCapabilities _capabilities = MediaCapabilities.None;
     private MediaDiagnostics _diagnostics = MediaDiagnostics.Empty;
+    private MediaStreamInfo _streamInfo = MediaStreamInfo.Empty;
+    private int _naturalVideoWidth;
+    private int _naturalVideoHeight;
     private MediaPlaybackState _state = MediaPlaybackState.Idle;
     private MediaPlaybackError? _lastError;
     private bool _isHardwareVideoDecodingActive;
@@ -119,12 +147,13 @@ public sealed class MediaView : Control, IAsyncDisposable
     private string _presentationDiagnostics = MediaPresentationPolicy.DefaultDiagnostics;
     private bool _hasOverlay;
     private bool _syncingPlaybackRate;
+    private bool _syncingIsLooping;
     private bool _attached;
     private bool _disposed;
 
     public MediaView()
     {
-        _diagnosticsTimer.Tick += (_, _) => RefreshPlaybackSnapshot();
+        _refreshSnapshotAction = RefreshPlaybackSnapshot;
         _presentation = new MediaPresentationCoordinator(
             this,
             mode => EffectivePresentationMode = mode,
@@ -204,6 +233,24 @@ public sealed class MediaView : Control, IAsyncDisposable
         }
     }
 
+    public bool IsLooping
+    {
+        get => GetValue(IsLoopingProperty);
+        set => SetValue(IsLoopingProperty, value);
+    }
+
+    public MediaVideoRotation VideoRotation
+    {
+        get => GetValue(VideoRotationProperty);
+        set => SetValue(VideoRotationProperty, value);
+    }
+
+    public bool IsMirrored
+    {
+        get => GetValue(IsMirroredProperty);
+        set => SetValue(IsMirroredProperty, value);
+    }
+
     public Stretch Stretch
     {
         get => GetValue(StretchProperty);
@@ -244,6 +291,24 @@ public sealed class MediaView : Control, IAsyncDisposable
     {
         get => _diagnostics;
         private set => SetAndRaise(DiagnosticsProperty, ref _diagnostics, value);
+    }
+
+    public MediaStreamInfo StreamInfo
+    {
+        get => _streamInfo;
+        private set => SetAndRaise(StreamInfoProperty, ref _streamInfo, value);
+    }
+
+    public int NaturalVideoWidth
+    {
+        get => _naturalVideoWidth;
+        private set => SetAndRaise(NaturalVideoWidthProperty, ref _naturalVideoWidth, value);
+    }
+
+    public int NaturalVideoHeight
+    {
+        get => _naturalVideoHeight;
+        private set => SetAndRaise(NaturalVideoHeightProperty, ref _naturalVideoHeight, value);
     }
 
     public MediaPlaybackState State
@@ -295,6 +360,8 @@ public sealed class MediaView : Control, IAsyncDisposable
     }
 
     public event EventHandler<MediaPlaybackStateChangedEventArgs>? PlaybackStateChanged;
+
+    public event EventHandler? PlaybackCompleted;
 
     public event EventHandler<MediaPlaybackErrorEventArgs>? PlaybackError;
 
@@ -410,6 +477,18 @@ public sealed class MediaView : Control, IAsyncDisposable
                 _playback.PlaybackRate = PlaybackRate;
             }
         }
+        else if (change.Property == IsLoopingProperty)
+        {
+            if (!_syncingIsLooping)
+            {
+                _playback.IsLooping = IsLooping;
+            }
+        }
+        else if (change.Property == VideoRotationProperty ||
+                 change.Property == IsMirroredProperty)
+        {
+            ApplyVideoTransform(allowRestartForNativeSurface: true);
+        }
         else if (change.Property == StretchProperty)
         {
             _presentation.SetStretch(Stretch);
@@ -470,7 +549,7 @@ public sealed class MediaView : Control, IAsyncDisposable
         }
 
         _disposed = true;
-        _diagnosticsTimer.Stop();
+        MediaViewRefreshScheduler.Unregister(_refreshSnapshotAction);
         CancelPendingRestart();
         _playback.StateChanged -= OnPlayerStateChanged;
         _playback.Error -= OnPlayerError;
@@ -492,7 +571,7 @@ public sealed class MediaView : Control, IAsyncDisposable
 
     private async ValueTask StartCoreAsync(CancellationToken cancellationToken)
     {
-        if (State == MediaPlaybackState.Paused)
+        if (State is MediaPlaybackState.Paused or MediaPlaybackState.Completed)
         {
             await _playback.ResumeAsync(cancellationToken);
             RefreshPlaybackSnapshot();
@@ -500,6 +579,7 @@ public sealed class MediaView : Control, IAsyncDisposable
         }
 
         _presentation.Reset();
+        ApplyVideoTransform(allowRestartForNativeSurface: false);
         var options = OpenOptions;
         var output = _presentation.Configure(
             options,
@@ -508,6 +588,7 @@ public sealed class MediaView : Control, IAsyncDisposable
         _playback.Volume = Volume;
         _playback.IsMuted = IsMuted;
         _playback.PlaybackRate = PlaybackRate;
+        _playback.IsLooping = IsLooping;
         await _playback.StartAsync(
             PlayerFactory,
             Source,
@@ -540,11 +621,11 @@ public sealed class MediaView : Control, IAsyncDisposable
                 RefreshPlaybackSnapshot();
                 if (args.NewState is MediaPlaybackState.Playing or MediaPlaybackState.Paused or MediaPlaybackState.Buffering)
                 {
-                    _diagnosticsTimer.Start();
+                    MediaViewRefreshScheduler.Register(_refreshSnapshotAction);
                 }
                 else
                 {
-                    _diagnosticsTimer.Stop();
+                    MediaViewRefreshScheduler.Unregister(_refreshSnapshotAction);
                 }
             },
             DispatcherPriority.Normal);
@@ -558,6 +639,11 @@ public sealed class MediaView : Control, IAsyncDisposable
         Position = _playback.Position;
         Duration = _playback.Duration;
         Capabilities = _playback.Capabilities;
+        var streamInfo = _playback.StreamInfo;
+        StreamInfo = streamInfo;
+        NaturalVideoWidth = streamInfo.VideoWidth;
+        NaturalVideoHeight = streamInfo.VideoHeight;
+        ApplyVideoTransform(allowRestartForNativeSurface: true);
         var effectiveRate = _playback.PlaybackRate;
         if (Math.Abs(PlaybackRate - effectiveRate) > 0.0001d)
         {
@@ -570,6 +656,37 @@ public sealed class MediaView : Control, IAsyncDisposable
             {
                 _syncingPlaybackRate = false;
             }
+        }
+
+        var effectiveLooping = _playback.IsLooping;
+        if (IsLooping != effectiveLooping)
+        {
+            _syncingIsLooping = true;
+            try
+            {
+                SetCurrentValue(IsLoopingProperty, effectiveLooping);
+            }
+            finally
+            {
+                _syncingIsLooping = false;
+            }
+        }
+    }
+
+    private void ApplyVideoTransform(bool allowRestartForNativeSurface)
+    {
+        var effectiveDegrees = MediaPresentationPolicy.ResolveEffectiveRotationDegrees(
+            VideoRotation,
+            _streamInfo.VideoRotationDegrees);
+        var transformPresenceChanged = _presentation.SetVideoTransform(effectiveDegrees, IsMirrored);
+        if (allowRestartForNativeSurface &&
+            transformPresenceChanged &&
+            _presentation.HasVideoTransform &&
+            EffectivePresentationMode == MediaVideoPresentationMode.NativeSurface &&
+            _attached &&
+            (AutoPlay || _playback.HasPlayer))
+        {
+            ScheduleRestart();
         }
     }
 
@@ -645,6 +762,10 @@ public sealed class MediaView : Control, IAsyncDisposable
 
         State = state;
         PlaybackStateChanged?.Invoke(this, new MediaPlaybackStateChangedEventArgs(oldState, state));
+        if (state == MediaPlaybackState.Completed)
+        {
+            PlaybackCompleted?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private void ReportError(MediaPlaybackError error)

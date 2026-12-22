@@ -74,6 +74,12 @@ internal sealed class FFmpegApi
             Load<BufferSourceAddFrameFlagsDelegate>("avfilter", "av_buffersrc_add_frame_flags");
         AvBufferSinkGetFrame =
             Load<BufferSinkGetFrameDelegate>("avfilter", "av_buffersink_get_frame");
+        AvPacketSideDataGet =
+            TryLoad<PacketSideDataGetDelegate>("avcodec", "av_packet_side_data_get");
+        AvStreamGetSideData =
+            TryLoad<StreamGetSideDataDelegate>("avformat", "av_stream_get_side_data");
+        AvDisplayRotationGet =
+            TryLoad<DisplayRotationGetDelegate>("avutil", "av_display_rotation_get");
 
         CodecMajorVersion = (int)(AvCodecVersion() >> 16);
         FormatMajorVersion = (int)(AvFormatVersion() >> 16);
@@ -176,6 +182,9 @@ internal sealed class FFmpegApi
     internal FilterGraphConfigDelegate AvFilterGraphConfig { get; }
     internal BufferSourceAddFrameFlagsDelegate AvBufferSourceAddFrameFlags { get; }
     internal BufferSinkGetFrameDelegate AvBufferSinkGetFrame { get; }
+    internal PacketSideDataGetDelegate? AvPacketSideDataGet { get; }
+    internal StreamGetSideDataDelegate? AvStreamGetSideData { get; }
+    internal DisplayRotationGetDelegate? AvDisplayRotationGet { get; }
 
     internal string FormatError(int error)
     {
@@ -230,6 +239,19 @@ internal sealed class FFmpegApi
     private static T Load<T>(string component, string exportName) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(FFmpegLibraryLoader.GetExport(component, exportName));
 
+    private static T? TryLoad<T>(string component, string exportName) where T : Delegate
+    {
+        try
+        {
+            return Marshal.GetDelegateForFunctionPointer<T>(
+                FFmpegLibraryLoader.GetExport(component, exportName));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate uint VersionDelegate();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int NetworkInitDelegate();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate NativeRational GuessFrameRateDelegate(IntPtr formatContext, IntPtr stream, IntPtr frame);
@@ -279,4 +301,7 @@ internal sealed class FFmpegApi
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int FilterGraphConfigDelegate(IntPtr graphContext, IntPtr logContext);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int BufferSourceAddFrameFlagsDelegate(IntPtr sourceContext, IntPtr frame, int flags);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int BufferSinkGetFrameDelegate(IntPtr sinkContext, IntPtr frame);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr PacketSideDataGetDelegate(IntPtr sideData, int nbSideData, int type);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr StreamGetSideDataDelegate(IntPtr stream, int type, out nuint size);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate double DisplayRotationGetDelegate(IntPtr matrix);
 }

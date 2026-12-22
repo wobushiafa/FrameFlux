@@ -44,6 +44,11 @@ internal sealed class FFmpegAudioResampler : IDisposable
         }
     }
 
+    internal int InputSampleRate => _inputRate;
+
+    internal int InputChannels =>
+        _inputLayout != IntPtr.Zero ? Math.Max(0, Marshal.ReadInt32(_inputLayout, sizeof(int))) : 0;
+
     internal NativeAudioFrame? Convert(
         IntPtr frame,
         FrameLayout layout,

@@ -81,6 +81,11 @@ internal static class FrameFluxFFmpegNative
         return 0;
     }
 
+    internal static MediaStreamInfo GetMediaStreamInfo(NativeFfmpegSessionHandle session) =>
+        session.IsInvalid
+            ? MediaStreamInfo.Empty
+            : GetTarget<DirectFfmpegSession>(session.DangerousGetHandle()).GetMediaStreamInfo();
+
     internal static int Seek(NativeFfmpegSessionHandle session, long timestamp)
     {
         if (session.IsInvalid)

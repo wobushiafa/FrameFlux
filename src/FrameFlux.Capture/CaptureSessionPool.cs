@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Logging;
 
 namespace FrameFlux.Capture;
 
@@ -239,6 +240,7 @@ internal sealed class CapturePhysicalSession : IAsyncDisposable
     private readonly ParsedCaptureUri _parsedUri;
     private readonly MediaOpenOptions _openOptions;
     private readonly CapturePlayerOptions _playerOptions;
+    private readonly ILogger? _logger;
     private readonly CaptureFrameBufferPool _bufferPool;
     private readonly Func<CaptureFrameBufferPool, ICaptureBackend> _backendFactory;
     private readonly Func<string?, MediaOpenOptions, double, bool, ICaptureAudioLoopback?> _audioFactory;
@@ -272,6 +274,7 @@ internal sealed class CapturePhysicalSession : IAsyncDisposable
         _parsedUri = parsedUri;
         _openOptions = openOptions;
         _playerOptions = playerOptions;
+        _logger = playerOptions.LoggerFactory?.CreateLogger<CapturePhysicalSession>();
         _bufferPool = new CaptureFrameBufferPool(
             playerOptions.MaxPoolBufferCount,
             playerOptions.MaxPoolRetainedBytes);
@@ -304,6 +307,33 @@ internal sealed class CapturePhysicalSession : IAsyncDisposable
                     Audio = audioDiag,
                     Reconnect = _reconnectDiagnostics
                 };
+            }
+        }
+    }
+
+    internal MediaStreamInfo StreamInfo
+    {
+        get
+        {
+            lock (_sync)
+            {
+                if (_openResult is null)
+                {
+                    return MediaStreamInfo.Empty;
+                }
+
+                var format = _openResult.NegotiatedFormat;
+                var audioDiag = _audioLoopback?.Diagnostics ?? MediaAudioDiagnostics.Empty;
+                var audioCodec = audioDiag.IsOperational || audioDiag.SampleRate > 0 ? "pcm_s16le" : null;
+                return new MediaStreamInfo(
+                    VideoWidth: format.Width,
+                    VideoHeight: format.Height,
+                    VideoFrameRate: format.FrameRate,
+                    VideoCodec: format.PixelFormat.ToString(),
+                    AudioCodec: audioCodec,
+                    AudioSampleRate: audioDiag.SampleRate,
+                    AudioChannels: audioDiag.Channels,
+                    VideoRotationDegrees: 0);
             }
         }
     }

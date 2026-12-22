@@ -4,7 +4,9 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using FrameFlux.Avalonia;
+#if !ANDROID
 using FrameFlux.Capture;
+#endif
 using FrameFlux.FFmpeg;
 using FrameFlux.WebRtc;
 
@@ -14,11 +16,17 @@ public sealed partial class MainView : UserControl
 {
     private static readonly IMediaPlayerFactory FfmpegPlayerFactory = new FfmpegMediaPlayerFactory();
     private static readonly IMediaPlayerFactory WebRtcPlayerFactory = WebRtcMediaPlayerFactory.Instance;
+#if !ANDROID
     private static readonly IMediaPlayerFactory CapturePlayerFactory = CaptureMediaPlayerFactory.Instance;
     private static readonly IMediaPlayerFactory AutoRoutingPlayerFactory = new RoutingMediaPlayerFactory(
         fallbackFactory: FfmpegPlayerFactory,
         new MediaPlayerRoute(CaptureSource.IsCaptureSource, CapturePlayerFactory),
         new MediaPlayerRoute(WebRtcSource.IsWebRtcSource, WebRtcPlayerFactory));
+#else
+    private static readonly IMediaPlayerFactory AutoRoutingPlayerFactory = new RoutingMediaPlayerFactory(
+        fallbackFactory: FfmpegPlayerFactory,
+        new MediaPlayerRoute(WebRtcSource.IsWebRtcSource, WebRtcPlayerFactory));
+#endif
     private static readonly IBrush IdleBrush = new SolidColorBrush(Color.Parse("#6B7280"));
     private static readonly IBrush ActiveBrush = new SolidColorBrush(Color.Parse("#22C55E"));
     private static readonly IBrush AccentBrush = new SolidColorBrush(Color.Parse("#3B82F6"));
@@ -34,6 +42,7 @@ public sealed partial class MainView : UserControl
     private bool _configuringPlaybackModes;
     private string? _temporaryMediaPath;
 
+#if !ANDROID
     private sealed record CameraChoice(MediaCaptureDeviceInfo? Device, string Label)
     {
         public override string ToString() => Label;
@@ -43,13 +52,18 @@ public sealed partial class MainView : UserControl
     {
         public override string ToString() => Label;
     }
+#endif
 
     public MainView()
     {
         InitializeComponent();
         InitializePlaybackControls();
         Player.PlayerFactory = AutoRoutingPlayerFactory;
+#if !ANDROID
         BackendComboBox.ItemsSource = new[] { "Auto", "Media (FFmpeg)", "WebRTC", "USB Capture" };
+#else
+        BackendComboBox.ItemsSource = new[] { "Auto", "Media (FFmpeg)", "WebRTC" };
+#endif
         BackendComboBox.SelectedIndex = 0;
         Player.PropertyChanged += Player_OnPropertyChanged;
         var options = new MediaOpenOptions
@@ -118,6 +132,7 @@ public sealed partial class MainView : UserControl
 
     private void RefreshCaptureDevices()
     {
+#if !ANDROID
         var videoDevices = MediaCaptureDevices.GetVideoDevices(includeFormats: false);
         var cameraChoices = videoDevices.Count > 0
             ? videoDevices.Select(d => new CameraChoice(d, d.UniqueDisplayName)).ToList()
@@ -138,6 +153,7 @@ public sealed partial class MainView : UserControl
 
         AudioInputComboBox.ItemsSource = audioChoices;
         AudioInputComboBox.SelectedIndex = 0;
+#endif
     }
 
     private void RefreshCamerasButton_OnClick(object? sender, RoutedEventArgs e) =>
@@ -145,6 +161,7 @@ public sealed partial class MainView : UserControl
 
     private async void OpenCameraButton_OnClick(object? sender, RoutedEventArgs e)
     {
+#if !ANDROID
         if (CameraComboBox.SelectedItem is not CameraChoice { Device: { } device })
         {
             SetStatus("No USB camera detected. Connect a camera and click Refresh.", ErrorBrush);
@@ -172,6 +189,9 @@ public sealed partial class MainView : UserControl
         {
             SetSourceCommandsEnabled(true);
         }
+#else
+        await Task.CompletedTask;
+#endif
     }
 
     private async void StartButton_OnClick(object? sender, RoutedEventArgs e)
@@ -262,7 +282,11 @@ public sealed partial class MainView : UserControl
         DeleteSupersededTemporaryFile(source);
         _temporaryMediaPath = temporaryPath ?? _temporaryMediaPath;
         Player.Source = source;
+#if !ANDROID
         var isCapture = CaptureSource.IsCaptureSource(source);
+#else
+        var isCapture = false;
+#endif
         SourceKindTextBlock.Text = isCapture ? "USB" : (source.Uri.IsFile ? "FILE" : "LIVE");
         SourceKindIndicator.Background = source.Uri.IsFile ? IdleBrush : ErrorBrush;
         SetStatus(isCapture ? "Opening USB device" : (source.Uri.IsFile ? "Opening file" : "Opening stream"), BusyBrush);
@@ -275,7 +299,9 @@ public sealed partial class MainView : UserControl
         {
             1 => FfmpegPlayerFactory,
             2 => WebRtcPlayerFactory,
+#if !ANDROID
             3 => CapturePlayerFactory,
+#endif
             _ => AutoRoutingPlayerFactory
         };
     }
@@ -410,8 +436,14 @@ public sealed partial class MainView : UserControl
     private void RefreshPlaybackStatus(MediaPlaybackState state, IBrush brush)
     {
         var presentation = Player.PresentationDiagnostics;
+        var stream = Player.StreamInfo;
+        var streamSummary = stream.VideoWidth > 0
+            ? $" | {stream.VideoWidth}x{stream.VideoHeight}" +
+              (stream.VideoFrameRate > 0 ? $"@{stream.VideoFrameRate:F1}fps" : string.Empty) +
+              (string.IsNullOrEmpty(stream.VideoCodec) ? string.Empty : $" ({stream.VideoCodec})")
+            : string.Empty;
         SetStatus(
-            $"{state} | Presentation: {presentation} | HW decode: {Player.IsHardwareVideoDecodingActive} | Decoder: {Player.VideoDecoderDiagnostics}",
+            $"{state}{streamSummary} | Presentation: {presentation} | HW decode: {Player.IsHardwareVideoDecodingActive} | Decoder: {Player.VideoDecoderDiagnostics}",
             brush);
         OverlayModeTextBlock.Text = Player.EffectivePresentationMode is null
             ? $"{state} · Overlay Ready"

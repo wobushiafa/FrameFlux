@@ -107,11 +107,14 @@ internal sealed class FfmpegDecoder : IDisposable
             throw new ApplicationException("Unable to read media stream information.");
         }
         Duration = ToTimeSpan(_streamInfo.DurationTimestamp);
+        MediaStreamInfo = FrameFluxFFmpegNative.GetMediaStreamInfo(session);
         _fallbackFrameDuration = GetFallbackFrameDuration(_streamInfo);
     }
 
     public bool IsHardwareVideoDecodingActive =>
         !_disposed && FrameFluxFFmpegNative.IsHardwareActive(_session) != 0;
+
+    internal MediaStreamInfo MediaStreamInfo { get; }
 
     public bool IsLinuxVaapiActive =>
         OperatingSystem.IsLinux() && IsHardwareVideoDecodingActive;

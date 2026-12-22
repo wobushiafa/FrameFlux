@@ -14,6 +14,9 @@ internal interface IFfmpegMediaSession : IAsyncDisposable
     MediaPlaybackState State { get; }
 
     MediaDiagnostics Diagnostics { get; }
+
+    MediaStreamInfo StreamInfo => MediaStreamInfo.Empty;
+
     TimeSpan Position => TimeSpan.Zero;
 
     TimeSpan? Duration => null;
@@ -25,6 +28,16 @@ internal interface IFfmpegMediaSession : IAsyncDisposable
         {
             if (value != 1d)
                 throw new NotSupportedException("This media session does not support playback-rate changes.");
+        }
+    }
+
+    bool IsLooping
+    {
+        get => false;
+        set
+        {
+            if (value)
+                throw new NotSupportedException("This media session does not support looping playback.");
         }
     }
 
@@ -80,6 +93,7 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
     private string? _lastError;
     private bool _isHardwareVideoDecodingActive;
     private double _playbackRate = 1d;
+    private bool _isLooping;
     private double _volume;
     private bool _isMuted;
     private long _frameSequence;
@@ -215,6 +229,42 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
                     Reconnect = _client?.ReconnectDiagnostics ??
                         MediaReconnectDiagnostics.Empty
                 };
+            }
+        }
+    }
+
+    public MediaStreamInfo StreamInfo
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _client?.StreamInfo ?? MediaStreamInfo.Empty;
+            }
+        }
+    }
+
+    public bool IsLooping
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _isLooping;
+            }
+        }
+        set
+        {
+            lock (_sync)
+            {
+                ThrowIfDisposed();
+                if (!FfmpegSource.IsSeekable(Source.Uri) && value)
+                {
+                    throw new NotSupportedException("Live sources do not support looping playback.");
+                }
+
+                _isLooping = value;
+                _client?.SetLooping(value);
             }
         }
     }
@@ -430,6 +480,7 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
                     engineOptions,
                     (IMediaVideoOutput?)sharedPlatformOutput ?? _videoOutput);
                 client.SetPlaybackRate(_playbackRate);
+                client.SetLooping(_isLooping);
                 client.ConnectionStateChanged += OnConnectionStateChanged;
                 client.StreamError += OnStreamError;
                 client.HardwareVideoDecodingChanged += OnHardwareVideoDecodingChanged;
@@ -708,6 +759,7 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             PlaybackConnectionState.Connected => MediaPlaybackState.Playing,
             PlaybackConnectionState.Buffering => MediaPlaybackState.Buffering,
             PlaybackConnectionState.Reconnecting => MediaPlaybackState.Reconnecting,
+            PlaybackConnectionState.Completed => MediaPlaybackState.Completed,
             PlaybackConnectionState.Stopped => MediaPlaybackState.Stopped,
             _ => MediaPlaybackState.Idle
         });

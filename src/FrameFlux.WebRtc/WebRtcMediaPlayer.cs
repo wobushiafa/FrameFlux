@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
 
@@ -11,20 +12,24 @@ namespace FrameFlux.WebRtc;
 /// Uses SIPSorcery for WebRTC networking (ICE, DTLS-SRTP, RTP, SDP) and connects directly
 /// to FrameFlux's presentation and rendering pipeline.
 /// </summary>
-public sealed class WebRtcMediaPlayer : IMediaPlayer
+public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 {
     private readonly object _sync = new();
     private readonly object _disposeSync = new();
     private Task? _disposeTask;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly WebRtcPlayerOptions _webrtcOptions;
+    private readonly WebRtcSessionPool _sessionPool;
+    private readonly ILogger? _logger;
     private readonly WebRtcFrameBufferPool _framePool;
     private readonly WebRtcVideoSink _videoSink;
     private readonly WebRtcEncodedFrameGate _encodedFrameGate = new();
     private WebRtcVideoDecodeQueue? _videoDecodeQueue;
+    private SharedWebRtcSessionLease? _sharedLease;
 
     private RTCPeerConnection? _peerConnection;
     private Uri? _sessionResourceUri;
+    private WebRtcEndpointKind _endpointKind;
     private MediaSource? _source;
     private MediaOpenOptions _options = new();
     private MediaPlaybackState _state = MediaPlaybackState.Idle;
@@ -34,12 +39,29 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
     private TaskCompletionSource<MediaSnapshot?>? _pendingSnapshotTcs;
     private string? _lastError;
     private double _decodeMilliseconds;
+    private int _videoWidth;
+    private int _videoHeight;
+    private double _videoFrameRate;
+    private long _lastPresentedFrameTimestamp;
+    private long _lastPacedFrameTimestamp;
+    private int _droppedVideoFrames;
+    private string? _videoCodecName;
+    private string? _audioCodecName;
+    private int _audioSampleRate;
+    private int _audioChannels;
+    private int _reconnectConsecutiveFailures;
+    private int _reconnectTotalAttempts;
+    private int _reconnectRecoveryCount;
+    private TimeSpan _reconnectNextDelay;
+    private CancellationTokenSource? _reconnectCts;
 
     private readonly Stopwatch _playbackStopwatch = new();
     private double _volume = 1d;
     private bool _isMuted;
     private double _playbackRate = 1d;
     private readonly IWebRtcVideoDecoder _decoder;
+    private readonly IWebRtcAudioDecoder? _audioDecoder;
+    private readonly bool _ownsAudioDecoder;
     private readonly IWebRtcAudioOutput _audioOutput;
     private Go2RtcWebSocketSignaling? _wsSignaling;
     private long _frameSequence;
@@ -61,14 +83,34 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
     public event EventHandler<ReadOnlyMemory<short>>? AudioSamplesReceived;
 
     public WebRtcMediaPlayer(WebRtcPlayerOptions? options = null)
+        : this(options, WebRtcSessionPool.Shared)
+    {
+    }
+
+    internal WebRtcMediaPlayer(
+        WebRtcPlayerOptions? options,
+        WebRtcSessionPool sessionPool)
     {
         _webrtcOptions = options ?? new WebRtcPlayerOptions();
+        _sessionPool = sessionPool ?? WebRtcSessionPool.Shared;
+        _logger = _webrtcOptions.LoggerFactory?.CreateLogger<WebRtcMediaPlayer>();
 #if ANDROID
         _decoder = _webrtcOptions.VideoDecoder ?? new AndroidWebRtcVideoDecoder();
 #else
         _decoder = _webrtcOptions.VideoDecoder
             ?? (FfmpegWebRtcVideoDecoder.IsSupported ? new FfmpegWebRtcVideoDecoder() : new DefaultWebRtcVideoDecoder());
 #endif
+        if (_webrtcOptions.AudioDecoder is not null)
+        {
+            _audioDecoder = _webrtcOptions.AudioDecoder;
+            _ownsAudioDecoder = false;
+        }
+        else if (FfmpegWebRtcOpusAudioDecoder.IsSupported)
+        {
+            _audioDecoder = new FfmpegWebRtcOpusAudioDecoder();
+            _ownsAudioDecoder = true;
+        }
+
         _audioOutput = _webrtcOptions.AudioOutput
 #if ANDROID
             ?? new WebRtcAudioTrackOutput();
@@ -152,6 +194,21 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
     {
         get
         {
+            SharedWebRtcSessionLease? sharedLease;
+            lock (_sync)
+            {
+                sharedLease = _sharedLease;
+            }
+
+            if (sharedLease is not null)
+            {
+                var physical = sharedLease.Session.Diagnostics;
+                return physical with
+                {
+                    VideoDecoderDiagnostics = $"{physical.VideoDecoderDiagnostics} [Shared]"
+                };
+            }
+
             lock (_sync)
             {
                 var pcState = _peerConnection?.connectionState.ToString() ?? "None";
@@ -164,21 +221,79 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
 #else
                 var modeDesc = hwActive ? "D3D11VA (GPU)" : "FFmpeg CPU (SIMD)";
 #endif
-                var sharingNote = _options.SessionSharing == MediaSessionSharingMode.Shared
-                    ? ", Sharing: Dedicated (WebRTC sessions are not pooled)"
-                    : string.Empty;
+                var audioDiag = _audioOutput is IMediaAudioOutput mediaAudioOutput
+                    ? mediaAudioOutput.Diagnostics
+#if !ANDROID
+                    : _audioOutput is WebRtcWaveOutAudioOutput waveOut
+                        ? waveOut.Diagnostics
+#endif
+                    : (_audioSampleRate > 0
+                        ? new MediaAudioDiagnostics(
+                            Backend: _audioOutput.GetType().Name,
+                            OutputDeviceId: _options.Audio.OutputDeviceId,
+                            OutputDeviceName: _options.Audio.OutputDeviceId ?? "Default",
+                            SampleRate: _audioSampleRate,
+                            Channels: _audioChannels,
+                            ConfiguredBufferDuration: _options.Audio.BufferDuration,
+                            QueuedDuration: TimeSpan.Zero,
+                            IsOperational: _audioOutput.IsSupported && _options.Audio.IsEnabled,
+                            RecoveryCount: 0,
+                            LastError: null)
+                        : MediaAudioDiagnostics.Empty);
                 return new MediaDiagnostics(
                     IsHardwareVideoDecodingActive: hwActive,
-                    VideoDecoderDiagnostics: $"WebRTC [{modeDesc}, Policy: {_decoder.DecodingPolicy}{sharingNote}] (PC: {pcState}, ICE: {iceState})",
+                    VideoDecoderDiagnostics: $"WebRTC [{modeDesc}, Policy: {_decoder.DecodingPolicy}] (PC: {pcState}, ICE: {iceState})",
                     ReadMilliseconds: 0,
                     DecodeMilliseconds: _decodeMilliseconds,
                     PerformanceSampleCount: (int)Volatile.Read(ref _frameSequence),
                     LastError: _lastError)
                 {
-                    Audio = _audioOutput is IMediaAudioOutput audioOutput
-                        ? audioOutput.Diagnostics
-                        : MediaAudioDiagnostics.Empty
+                    Audio = audioDiag,
+                    Synchronization = new MediaSynchronizationDiagnostics(
+                        AudioPosition: null,
+                        VideoPosition: _playbackStopwatch.IsRunning ? _playbackStopwatch.Elapsed : null,
+                        AudioVideoOffset: null,
+                        DroppedVideoFrames: Volatile.Read(ref _droppedVideoFrames),
+                        DelayedVideoFrames: 0,
+                        ClockResetCount: 0),
+                    Reconnect = new MediaReconnectDiagnostics(
+                        _reconnectConsecutiveFailures,
+                        _reconnectTotalAttempts,
+                        _reconnectRecoveryCount,
+                        _reconnectNextDelay)
                 };
+            }
+        }
+    }
+
+    public MediaStreamInfo StreamInfo
+    {
+        get
+        {
+            SharedWebRtcSessionLease? sharedLease;
+            lock (_sync)
+            {
+                sharedLease = _sharedLease;
+            }
+
+            if (sharedLease is not null)
+            {
+                return sharedLease.Session.StreamInfo;
+            }
+
+            lock (_sync)
+            {
+                return _videoWidth <= 0 && _audioSampleRate <= 0
+                    ? MediaStreamInfo.Empty
+                    : new MediaStreamInfo(
+                        _videoWidth,
+                        _videoHeight,
+                        _videoFrameRate,
+                        _videoCodecName,
+                        _audioCodecName,
+                        _audioSampleRate,
+                        _audioChannels,
+                        VideoRotationDegrees: 0);
             }
         }
     }
@@ -192,7 +307,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         {
             lock (_sync)
             {
-                return _peerConnection;
+                return _sharedLease?.Session.PeerConnection ?? _peerConnection;
             }
         }
     }
@@ -200,7 +315,8 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
     /// <summary>
     /// Gets a value indicating whether hardware video decoding is actively in use.
     /// </summary>
-    public bool IsHardwareAccelerated => _decoder.IsHardwareAccelerated;
+    public bool IsHardwareAccelerated =>
+        _sharedLease?.Session.IsHardwareAccelerated ?? _decoder.IsHardwareAccelerated;
 
     public double PlaybackRate
     {
@@ -249,6 +365,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 RuntimeCompat.NotDisposed(_disposed, this);
                 _volume = value;
                 _audioOutput.SetVolume(_volume, _isMuted);
+                _sharedLease?.Session.SyncAudioControls(_volume, _isMuted);
             }
         }
     }
@@ -268,6 +385,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
             {
                 _isMuted = value;
                 _audioOutput.SetVolume(_volume, _isMuted);
+                _sharedLease?.Session.SyncAudioControls(_volume, _isMuted);
             }
         }
     }
@@ -282,6 +400,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 Volatile.Write(ref _videoOutput, value);
                 Volatile.Write(ref _consecutiveD3D11Failures, 0);
                 UpdateDecoderOutputPreferences();
+                _sharedLease?.Session.RefreshHardwareOutputPreference();
             }
         }
     }
@@ -376,192 +495,44 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 _options = options ?? new MediaOpenOptions();
                 _lastError = null;
                 _decodeMilliseconds = 0d;
+                _videoWidth = 0;
+                _videoHeight = 0;
+                _videoFrameRate = 0d;
+                _lastPresentedFrameTimestamp = 0;
+                _lastPacedFrameTimestamp = 0;
+                _droppedVideoFrames = 0;
+                _videoCodecName = null;
+                _audioCodecName = null;
+                _audioSampleRate = 0;
+                _audioChannels = 0;
+                _reconnectConsecutiveFailures = 0;
+                _reconnectTotalAttempts = 0;
+                _reconnectRecoveryCount = 0;
+                _reconnectNextDelay = TimeSpan.Zero;
                 _decoder.DecodingPolicy = _options.Video.DecodingPolicy;
                 UpdateDecoderOutputPreferences();
             }
 
             if (_options.SessionSharing == MediaSessionSharingMode.Shared)
             {
-                Trace.TraceWarning(
-                    "WebRtcMediaPlayer does not pool shared peer connections; continuing with a dedicated WebRTC session.");
-            }
-
-            if (_options.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
-                (_decoder is DefaultWebRtcVideoDecoder ||
-                 _decoder is FfmpegWebRtcVideoDecoder && !OperatingSystem.IsWindows()))
-            {
-                throw new NotSupportedException("WebRTC hardware decoding is unavailable on this platform.");
-            }
-
-#if ANDROID
-            if (_options.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
-                _decoder is AndroidWebRtcVideoDecoder androidDecoder && !androidDecoder.CanUseSurface)
-            {
-                throw new NotSupportedException(
-                    "Android WebRTC hardware decoding requires a Surface video output.");
-            }
-#endif
-
-            if (_decoder is DefaultWebRtcVideoDecoder)
-            {
-                throw new NotSupportedException(
-                    "WebRTC video decoding requires loadable native FFmpeg libraries or a custom IWebRtcVideoDecoder.");
-            }
-
-            SetState(MediaPlaybackState.Opening);
-
-            var resolvedEndpoint = WebRtcEndpointResolver.Resolve(source, _webrtcOptions);
-
-            var config = new RTCConfiguration
-            {
-                iceServers = resolvedEndpoint.IceServers
-            };
-
-            var pc = new RTCPeerConnection(config);
-#if ANDROID && DEBUG
-            pc.oniceconnectionstatechange += state => global::Android.Util.Log.Info("FrameFluxICE",
-                $"ICE {state}; local candidates: {string.Join("; ", pc.GetRtpChannel().Candidates.Select(c => c.candidate))}");
-#endif
-            var connectionGeneration = Interlocked.Increment(ref _peerConnectionGeneration);
-            Action? drainOutput = null;
-#if ANDROID
-            drainOutput = () =>
-            {
-                if (_decoder is AndroidWebRtcVideoDecoder androidDecoder) androidDecoder.DrainPendingOutput();
-            };
-#endif
-            var decodeQueue = new WebRtcVideoDecodeQueue((frame, refresh) =>
-            {
-                if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration)) return;
-                if (refresh) _decoderRefreshPending = true;
-                DecodeVideoFrame(frame.Endpoint, frame.Timestamp, frame.Payload, frame.Format);
-            }, _lossDetector.RequestKeyFrameRateLimited, _webrtcOptions, drainOutput);
-            _videoDecodeQueue = decodeQueue;
-            lock (_sync)
-            {
-                _peerConnection = pc;
-            }
-
-            // Configure video receive track
-            var videoTrack = new MediaStreamTrack(
-                _videoSink.GetVideoSinkFormats(),
-                MediaStreamStatusEnum.RecvOnly);
-            pc.addTrack(videoTrack);
-            if (_webrtcOptions.VideoRtpReorderTimeout > TimeSpan.Zero)
-            {
-                pc.VideoStream?.AddBuffer(_webrtcOptions.VideoRtpReorderTimeout);
-            }
-
-            // Configure audio receive track if audio enabled
-            if (_options.Audio.IsEnabled)
-            {
-                var audioTrack = new MediaStreamTrack(
-                    new List<AudioFormat>
-                    {
-                        new(AudioCodecsEnum.PCMA, 8),
-                        new(AudioCodecsEnum.PCMU, 0)
-                    },
-                    MediaStreamStatusEnum.RecvOnly);
-                pc.addTrack(audioTrack);
-            }
-
-            // Subscribe to PeerConnection events
-            pc.OnVideoFrameReceived += (ep, ts, payload, fmt) =>
-            {
-                if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration))
+                SetState(MediaPlaybackState.Opening);
+                var lease = await _sessionPool.AcquireAsync(
+                    source,
+                    _options,
+                    _webrtcOptions,
+                    opts => new WebRtcMediaPlayer(opts, _sessionPool),
+                    cancellationToken).ConfigureAwait(false);
+                lock (_sync)
                 {
-                    return;
+                    _sharedLease = lease;
                 }
 
-                _videoSink.GotVideoFrame(ep, ts, payload, fmt);
-            };
+                lease.Session.SyncAudioControls(_volume, _isMuted);
+                SetState(MediaPlaybackState.Ready);
+                return;
+            }
 
-            pc.OnAudioFrameReceived += frame =>
-            {
-                if (connectionGeneration == Interlocked.Read(ref _peerConnectionGeneration))
-                {
-                    OnAudioFrameReceived(frame);
-                }
-            };
-
-            pc.OnRtpPacketReceived += (ep, mediaType, rtpPacket) =>
-            {
-                if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration))
-                {
-                    return;
-                }
-
-                if (mediaType == SDPMediaTypesEnum.video)
-                {
-#if ANDROID
-                    var arrival = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var previousArrival = Interlocked.Exchange(ref _lastVideoRtpArrival, arrival);
-                    if (previousArrival != 0 &&
-                        RuntimeCompat.Elapsed(previousArrival, arrival).TotalMilliseconds > 500)
-                    {
-                        global::Android.Util.Log.Warn("FrameFluxTiming",
-                            $"RTP gap {RuntimeCompat.Elapsed(previousArrival, arrival).TotalMilliseconds:F0} ms");
-                    }
-#endif
-                    var remoteSsrc = rtpPacket.Header.SyncSource;
-                    var previousSsrc = _lastVideoSsrc;
-                    var isFirstPacket = previousSsrc == 0;
-                    var streamChanged = previousSsrc != 0 && previousSsrc != remoteSsrc;
-                    _lastVideoSsrc = remoteSsrc;
-
-                    if (streamChanged)
-                    {
-                        _encodedFrameGate.Reset();
-                        decodeQueue.RequestRecovery();
-                    }
-
-                    var localSsrc = pc.VideoLocalTrack?.Ssrc ?? 12345678u;
-                    var packetLossDetected = _lossDetector.ProcessRtpPacket(
-                        localSsrc,
-                        remoteSsrc,
-                        (ushort)rtpPacket.Header.SequenceNumber);
-
-                    if (packetLossDetected) decodeQueue.RequestRecovery();
-
-                    var completedFrame = _encodedFrameGate.CompletePacket(
-                        rtpPacket.Header.Timestamp,
-                        rtpPacket.Header.MarkerBit == 1,
-                        packetLossDetected);
-                    if (completedFrame is { } frame)
-                    {
-                        decodeQueue.Enqueue(frame);
-                    }
-
-                    if ((isFirstPacket || streamChanged) && !_hasReceivedKeyFrame)
-                    {
-                        RequestKeyFrame();
-                    }
-                }
-            };
-
-            pc.onconnectionstatechange += state =>
-            {
-                if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration))
-                {
-                    return;
-                }
-
-                // SIPSorcery can report peer "failed" for a transient ICE
-                // disconnect during DTLS negotiation, then recover on the next
-                // consent check. Faulting here would disable decode permanently.
-                if (state == RTCPeerConnectionState.failed &&
-                    pc.iceConnectionState != RTCIceConnectionState.disconnected)
-                {
-                    ReportError(new MediaPlaybackError(
-                        "ConnectionFailed",
-                        $"WebRTC peer connection failed (ICE: {pc.iceConnectionState}).",
-                        IsRecoverable: false));
-                }
-            };
-
-            // Negotiate SDP
-            await NegotiateSdpAsync(pc, resolvedEndpoint, cancellationToken).ConfigureAwait(false);
-
+            await OpenDedicatedSessionCoreAsync(source, _options, cancellationToken).ConfigureAwait(false);
             SetState(MediaPlaybackState.Ready);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -586,6 +557,206 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         }
     }
 
+    private async Task OpenDedicatedSessionCoreAsync(
+        MediaSource source,
+        MediaOpenOptions openOptions,
+        CancellationToken cancellationToken)
+    {
+        if (openOptions.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
+            (_decoder is DefaultWebRtcVideoDecoder ||
+             _decoder is FfmpegWebRtcVideoDecoder && !OperatingSystem.IsWindows()))
+        {
+            throw new NotSupportedException("WebRTC hardware decoding is unavailable on this platform.");
+        }
+
+#if ANDROID
+        if (openOptions.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
+            _decoder is AndroidWebRtcVideoDecoder androidDecoder && !androidDecoder.CanUseSurface)
+        {
+            throw new NotSupportedException(
+                "Android WebRTC hardware decoding requires a Surface video output.");
+        }
+#endif
+
+        if (_decoder is DefaultWebRtcVideoDecoder)
+        {
+            throw new NotSupportedException(
+                "WebRTC video decoding requires loadable native FFmpeg libraries or a custom IWebRtcVideoDecoder.");
+        }
+
+#if !ANDROID
+        if (_audioOutput is WebRtcWaveOutAudioOutput waveOut)
+        {
+            waveOut.Configure(openOptions.Audio.OutputDeviceId, openOptions.Audio.BufferDuration);
+        }
+#endif
+
+        SetState(MediaPlaybackState.Opening);
+
+        var resolvedEndpoint = WebRtcEndpointResolver.Resolve(source, _webrtcOptions);
+        lock (_sync)
+        {
+            _endpointKind = resolvedEndpoint.Kind;
+        }
+
+        var config = new RTCConfiguration
+        {
+            iceServers = resolvedEndpoint.IceServers
+        };
+
+        var pc = new RTCPeerConnection(config);
+#if ANDROID && DEBUG
+        pc.oniceconnectionstatechange += state => global::Android.Util.Log.Info("FrameFluxICE",
+            $"ICE {state}; local candidates: {string.Join("; ", pc.GetRtpChannel().Candidates.Select(c => c.candidate))}");
+#endif
+        var connectionGeneration = Interlocked.Increment(ref _peerConnectionGeneration);
+        Action? drainOutput = null;
+#if ANDROID
+        drainOutput = () =>
+        {
+            if (_decoder is AndroidWebRtcVideoDecoder androidDecoder) androidDecoder.DrainPendingOutput();
+        };
+#endif
+        var decodeQueue = new WebRtcVideoDecodeQueue((frame, refresh) =>
+        {
+            if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration)) return;
+            if (refresh) _decoderRefreshPending = true;
+            DecodeVideoFrame(frame.Endpoint, frame.Timestamp, frame.Payload, frame.Format);
+        }, _lossDetector.RequestKeyFrameRateLimited, _webrtcOptions, drainOutput);
+        _videoDecodeQueue = decodeQueue;
+        lock (_sync)
+        {
+            _peerConnection = pc;
+        }
+
+        // Configure video receive track
+        var videoTrack = new MediaStreamTrack(
+            _videoSink.GetVideoSinkFormats(),
+            MediaStreamStatusEnum.RecvOnly);
+        pc.addTrack(videoTrack);
+        if (_webrtcOptions.VideoRtpReorderTimeout > TimeSpan.Zero)
+        {
+            pc.VideoStream?.AddBuffer(_webrtcOptions.VideoRtpReorderTimeout);
+        }
+
+        // Configure audio receive track if audio enabled
+        if (openOptions.Audio.IsEnabled)
+        {
+            var audioFormats = new List<AudioFormat>();
+            if (_audioDecoder is not null && _audioDecoder.CanDecode(AudioCodecsEnum.OPUS))
+            {
+                audioFormats.Add(new AudioFormat(
+                    AudioCodecsEnum.OPUS,
+                    111,
+                    48000,
+                    2,
+                    "minptime=10;useinbandfec=1"));
+            }
+
+            audioFormats.Add(new AudioFormat(AudioCodecsEnum.PCMA, 8));
+            audioFormats.Add(new AudioFormat(AudioCodecsEnum.PCMU, 0));
+
+            var audioTrack = new MediaStreamTrack(
+                audioFormats,
+                MediaStreamStatusEnum.RecvOnly);
+            pc.addTrack(audioTrack);
+        }
+
+        // Subscribe to PeerConnection events
+        pc.OnVideoFrameReceived += (ep, ts, payload, fmt) =>
+        {
+            if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration))
+            {
+                return;
+            }
+
+            _videoSink.GotVideoFrame(ep, ts, payload, fmt);
+        };
+
+        pc.OnAudioFrameReceived += frame =>
+        {
+            if (connectionGeneration == Interlocked.Read(ref _peerConnectionGeneration))
+            {
+                OnAudioFrameReceived(frame);
+            }
+        };
+
+        pc.OnRtpPacketReceived += (ep, mediaType, rtpPacket) =>
+        {
+            if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration))
+            {
+                return;
+            }
+
+            if (mediaType == SDPMediaTypesEnum.video)
+            {
+#if ANDROID
+                var arrival = System.Diagnostics.Stopwatch.GetTimestamp();
+                var previousArrival = Interlocked.Exchange(ref _lastVideoRtpArrival, arrival);
+                if (previousArrival != 0 &&
+                    RuntimeCompat.Elapsed(previousArrival, arrival).TotalMilliseconds > 500)
+                {
+                    global::Android.Util.Log.Warn("FrameFluxTiming",
+                        $"RTP gap {RuntimeCompat.Elapsed(previousArrival, arrival).TotalMilliseconds:F0} ms");
+                }
+#endif
+                var remoteSsrc = rtpPacket.Header.SyncSource;
+                var previousSsrc = _lastVideoSsrc;
+                var isFirstPacket = previousSsrc == 0;
+                var streamChanged = previousSsrc != 0 && previousSsrc != remoteSsrc;
+                _lastVideoSsrc = remoteSsrc;
+
+                if (streamChanged)
+                {
+                    _encodedFrameGate.Reset();
+                    decodeQueue.RequestRecovery();
+                }
+
+                var localSsrc = pc.VideoLocalTrack?.Ssrc ?? 12345678u;
+                var packetLossDetected = _lossDetector.ProcessRtpPacket(
+                    localSsrc,
+                    remoteSsrc,
+                    (ushort)rtpPacket.Header.SequenceNumber);
+
+                if (packetLossDetected) decodeQueue.RequestRecovery();
+
+                var completedFrame = _encodedFrameGate.CompletePacket(
+                    rtpPacket.Header.Timestamp,
+                    rtpPacket.Header.MarkerBit == 1,
+                    packetLossDetected);
+                if (completedFrame is { } frame)
+                {
+                    decodeQueue.Enqueue(frame);
+                }
+
+                if ((isFirstPacket || streamChanged) && !_hasReceivedKeyFrame)
+                {
+                    RequestKeyFrame();
+                }
+            }
+        };
+
+        pc.onconnectionstatechange += state =>
+        {
+            if (connectionGeneration != Interlocked.Read(ref _peerConnectionGeneration))
+            {
+                return;
+            }
+
+            // SIPSorcery can report peer "failed" for a transient ICE
+            // disconnect during DTLS negotiation, then recover on the next
+            // consent check. Faulting here would disable decode permanently.
+            if (state == RTCPeerConnectionState.failed &&
+                pc.iceConnectionState != RTCIceConnectionState.disconnected)
+            {
+                HandlePeerConnectionFailed(connectionGeneration, pc.iceConnectionState);
+            }
+        };
+
+        // Negotiate SDP
+        await NegotiateSdpAsync(pc, resolvedEndpoint, cancellationToken).ConfigureAwait(false);
+    }
+
     public async ValueTask PlayAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -600,6 +771,20 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 }
 
                 throw new InvalidOperationException($"Cannot play in state '{_state}'. Call OpenAsync first.");
+            }
+
+            SharedWebRtcSessionLease? sharedLease;
+            lock (_sync)
+            {
+                sharedLease = _sharedLease;
+            }
+
+            if (sharedLease is not null)
+            {
+                _playbackStopwatch.Restart();
+                await sharedLease.Session.AttachConsumerAsync(this, cancellationToken).ConfigureAwait(false);
+                SetState(MediaPlaybackState.Playing);
+                return;
             }
 
             _playbackStopwatch.Restart();
@@ -648,6 +833,17 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
     public async ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        SharedWebRtcSessionLease? sharedLease;
+        lock (_sync)
+        {
+            sharedLease = _sharedLease;
+        }
+
+        if (sharedLease is not null)
+        {
+            return await sharedLease.Session.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         Task<MediaSnapshot?>? waitTask = null;
         lock (_sync)
         {
@@ -705,6 +901,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 ffmpegDecoder.OneShotSnapshotCaptured -= OnDecoderOneShotSnapshot;
             }
             await StopInternalAsync(CancellationToken.None).ConfigureAwait(false);
+            if (_ownsAudioDecoder)
+            {
+                _audioDecoder?.Dispose();
+            }
             _audioOutput.Dispose();
             _decoder.Dispose();
             _framePool.Dispose();
@@ -729,6 +929,38 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         {
             frameLease.Dispose();
             return;
+        }
+
+        var nowTicks = Stopwatch.GetTimestamp();
+        if (_options.Video.MaximumFrameRate is { } maxFps && maxFps > 0d)
+        {
+            var minIntervalSeconds = 1d / maxFps;
+            var prevPaced = Interlocked.Read(ref _lastPacedFrameTimestamp);
+            if (prevPaced != 0 &&
+                RuntimeCompat.Elapsed(prevPaced, nowTicks).TotalSeconds < minIntervalSeconds)
+            {
+                Interlocked.Increment(ref _droppedVideoFrames);
+                frameLease.Dispose();
+                return;
+            }
+
+            Interlocked.Exchange(ref _lastPacedFrameTimestamp, nowTicks);
+        }
+
+        var prevPresented = Interlocked.Exchange(ref _lastPresentedFrameTimestamp, nowTicks);
+        var measuredFps = prevPresented != 0
+            ? 1d / Math.Max(0.0001d, RuntimeCompat.Elapsed(prevPresented, nowTicks).TotalSeconds)
+            : 0d;
+        lock (_sync)
+        {
+            _videoWidth = frameLease.Width;
+            _videoHeight = frameLease.Height;
+            if (measuredFps is > 0.1d and < 500d)
+            {
+                _videoFrameRate = _videoFrameRate <= 0d
+                    ? measuredFps
+                    : (_videoFrameRate * 0.85d) + (measuredFps * 0.15d);
+            }
         }
 
         var output = Volatile.Read(ref _videoOutput);
@@ -876,9 +1108,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
 
             frameLease.Dispose();
 
-            if (!output.TryPresent(bgraLease))
+            var presentedLease = MaybeDownscaleBgraLease(bgraLease, _options.Video.MaximumWidth, _options.Video.MaximumHeight);
+            if (!output.TryPresent(presentedLease))
             {
-                bgraLease.Dispose();
+                presentedLease.Dispose();
             }
             return;
         }
@@ -1087,6 +1320,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                     var elapsedMs = RuntimeCompat.Elapsed(decodeStart).TotalMilliseconds;
                     lock (_sync)
                     {
+                        _videoCodecName = format.Codec.ToString();
                         _decodeMilliseconds = _decodeMilliseconds <= 0d
                             ? elapsedMs
                             : (_decodeMilliseconds * 0.8d) + (elapsedMs * 0.2d);
@@ -1115,8 +1349,12 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         WebRtcResolvedEndpoint endpoint,
         CancellationToken cancellationToken)
     {
+        var effectiveTimeout = _options.Network.OpenTimeout is { } openTimeout &&
+                               openTimeout != TimeSpan.FromSeconds(5)
+            ? openTimeout
+            : _webrtcOptions.SignalingTimeout;
         using var negotiationCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        negotiationCts.CancelAfter(_webrtcOptions.SignalingTimeout);
+        negotiationCts.CancelAfter(effectiveTimeout);
         cancellationToken = negotiationCts.Token;
         if (endpoint.Kind == WebRtcEndpointKind.Go2RtcWebSocket)
         {
@@ -1447,9 +1685,29 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         }
     }
 
-    private async Task StopInternalAsync(CancellationToken cancellationToken)
+    private async Task StopInternalAsync(
+        CancellationToken cancellationToken,
+        bool preserveReconnectLoop = false)
     {
         Interlocked.Increment(ref _peerConnectionGeneration);
+        if (!preserveReconnectLoop)
+        {
+            CancelReconnectLoop();
+        }
+
+        SharedWebRtcSessionLease? sharedLease;
+        lock (_sync)
+        {
+            sharedLease = _sharedLease;
+            _sharedLease = null;
+        }
+
+        if (sharedLease is not null)
+        {
+            sharedLease.Session.DetachConsumer(this);
+            await sharedLease.DisposeAsync().ConfigureAwait(false);
+        }
+
         var decodeQueue = Interlocked.Exchange(ref _videoDecodeQueue, null);
         if (decodeQueue is not null) await decodeQueue.DisposeAsync().ConfigureAwait(false);
         _playbackStopwatch.Stop();
@@ -1462,6 +1720,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         _decoderRefreshPending = false;
         _lossDetector.Reset();
         _encodedFrameGate.Reset();
+        _audioDecoder?.Reset();
         await _videoSink.CloseVideoSink().ConfigureAwait(false);
 
         Go2RtcWebSocketSignaling? wsSignaling;
@@ -1529,9 +1788,27 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
             return;
         }
 
-        if (format.Codec == AudioCodecsEnum.PCMA)
+        if (format.Codec == AudioCodecsEnum.OPUS && _audioDecoder is not null)
+        {
+            if (_audioDecoder.TryDecode(encoded, format, out var opusPcm, out var sampleRate, out var channels) &&
+                opusPcm.Length > 0)
+            {
+                RecordAudioStreamInfo("opus", sampleRate, channels);
+                WebRtcAudioGain.Apply(opusPcm, _options.Audio.GainDecibels);
+                _audioOutput.EnsureFormat(sampleRate, channels);
+                _audioOutput.WriteSamples(opusPcm);
+
+                var audioSamplesReceived = AudioSamplesReceived;
+                if (audioSamplesReceived is not null)
+                {
+                    PublishAudioSamples(audioSamplesReceived, opusPcm);
+                }
+            }
+        }
+        else if (format.Codec == AudioCodecsEnum.PCMA)
         {
             var sampleRate = format.ClockRate > 0 ? format.ClockRate : 8000;
+            RecordAudioStreamInfo("pcma", sampleRate, 1);
             _audioOutput.EnsureFormat(sampleRate, 1);
 
             Span<short> pcm = stackalloc short[Math.Min(encoded.Length, 2048)];
@@ -1541,6 +1818,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 var chunk = Math.Min(remaining.Length, pcm.Length);
                 G711Decoder.DecodeAlaw(remaining[..chunk], pcm[..chunk]);
                 var pcmSpan = pcm[..chunk];
+                WebRtcAudioGain.Apply(pcmSpan, _options.Audio.GainDecibels);
                 _audioOutput.WriteSamples(pcmSpan);
 
                 var audioSamplesReceived = AudioSamplesReceived;
@@ -1555,6 +1833,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         else if (format.Codec == AudioCodecsEnum.PCMU)
         {
             var sampleRate = format.ClockRate > 0 ? format.ClockRate : 8000;
+            RecordAudioStreamInfo("pcmu", sampleRate, 1);
             _audioOutput.EnsureFormat(sampleRate, 1);
 
             Span<short> pcm = stackalloc short[Math.Min(encoded.Length, 2048)];
@@ -1564,6 +1843,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 var chunk = Math.Min(remaining.Length, pcm.Length);
                 G711Decoder.DecodeUlaw(remaining[..chunk], pcm[..chunk]);
                 var pcmSpan = pcm[..chunk];
+                WebRtcAudioGain.Apply(pcmSpan, _options.Audio.GainDecibels);
                 _audioOutput.WriteSamples(pcmSpan);
 
                 var audioSamplesReceived = AudioSamplesReceived;
@@ -1574,6 +1854,273 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
 
                 remaining = remaining[chunk..];
             }
+        }
+    }
+
+    private void RecordAudioStreamInfo(string codec, int sampleRate, int channels)
+    {
+        if (_audioSampleRate == sampleRate &&
+            _audioChannels == channels &&
+            string.Equals(_audioCodecName, codec, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            _audioCodecName = codec;
+            _audioSampleRate = sampleRate;
+            _audioChannels = channels;
+        }
+    }
+
+    private unsafe WebRtcMediaFrameLease MaybeDownscaleBgraLease(
+        WebRtcMediaFrameLease sourceLease,
+        int? maxWidth,
+        int? maxHeight)
+    {
+        if ((maxWidth is null && maxHeight is null) ||
+            !sourceLease.TryGetCpuBuffer(out var srcBuf) ||
+            srcBuf.Buffer == IntPtr.Zero)
+        {
+            return sourceLease;
+        }
+
+        var srcW = sourceLease.Width;
+        var srcH = sourceLease.Height;
+        var scale = 1d;
+        if (maxWidth is > 0 && srcW > maxWidth.Value)
+        {
+            scale = Math.Min(scale, (double)maxWidth.Value / srcW);
+        }
+
+        if (maxHeight is > 0 && srcH > maxHeight.Value)
+        {
+            scale = Math.Min(scale, (double)maxHeight.Value / srcH);
+        }
+
+        if (scale >= 0.999d)
+        {
+            return sourceLease;
+        }
+
+        var dstW = Math.Max(1, (int)Math.Round(srcW * scale));
+        var dstH = Math.Max(1, (int)Math.Round(srcH * scale));
+        var dstStride = dstW * 4;
+        var dstSize = dstStride * dstH;
+        var dstBuffer = _framePool.Rent(dstSize);
+        var dstLease = new WebRtcMediaFrameLease(dstBuffer, dstSize, _framePool);
+        dstLease.ResetBgra(dstW, dstH, dstStride);
+
+        var srcBase = (byte*)srcBuf.Buffer;
+        var dstBase = (byte*)dstBuffer;
+        var srcStride = srcBuf.Plane0Stride;
+        for (var y = 0; y < dstH; y++)
+        {
+            var srcY = (int)((long)y * srcH / dstH);
+            var srcRow = (uint*)(srcBase + srcY * srcStride);
+            var dstRow = (uint*)(dstBase + y * dstStride);
+            for (var x = 0; x < dstW; x++)
+            {
+                var srcX = (int)((long)x * srcW / dstW);
+                dstRow[x] = srcRow[srcX];
+            }
+        }
+
+        sourceLease.Dispose();
+        return dstLease;
+    }
+
+    private void HandlePeerConnectionFailed(long failedGeneration, RTCIceConnectionState iceState)
+    {
+        MediaReconnectOptions reconnect;
+        int attemptNumber;
+        TimeSpan delay;
+        bool shouldReconnect;
+        lock (_sync)
+        {
+            if (_disposed || _state is MediaPlaybackState.Stopping or MediaPlaybackState.Stopped or MediaPlaybackState.Idle)
+            {
+                return;
+            }
+
+            reconnect = _options.Network.Reconnect;
+            var canReconnectEndpoint = _endpointKind is
+                WebRtcEndpointKind.Whep or
+                WebRtcEndpointKind.Whip or
+                WebRtcEndpointKind.Go2RtcWebSocket;
+            var nextFailures = _reconnectConsecutiveFailures + 1;
+            shouldReconnect = canReconnectEndpoint &&
+                              reconnect.IsEnabled &&
+                              (reconnect.MaximumAttempts is null || nextFailures <= reconnect.MaximumAttempts.Value);
+            if (shouldReconnect)
+            {
+                _reconnectConsecutiveFailures = nextFailures;
+                _reconnectTotalAttempts++;
+                attemptNumber = nextFailures;
+                var multiplier = Math.Pow(2d, Math.Min(nextFailures - 1, 10));
+                var computedMs = reconnect.InitialDelay.TotalMilliseconds * multiplier;
+                delay = TimeSpan.FromMilliseconds(Math.Min(computedMs, reconnect.MaximumDelay.TotalMilliseconds));
+                _reconnectNextDelay = delay;
+            }
+            else
+            {
+                attemptNumber = nextFailures;
+                delay = TimeSpan.Zero;
+            }
+        }
+
+        var message = $"WebRTC peer connection failed (ICE: {iceState}).";
+        if (!shouldReconnect)
+        {
+            ReportError(new MediaPlaybackError(
+                "ConnectionFailed",
+                message,
+                IsRecoverable: false));
+            return;
+        }
+
+        LogWarning($"WebRTC peer connection failed (attempt {attemptNumber}); reconnecting in {delay.TotalMilliseconds:F0} ms.");
+        ReportError(new MediaPlaybackError(
+            "ConnectionFailed",
+            $"{message} Reconnecting in {delay.TotalSeconds:F1}s...",
+            IsRecoverable: true));
+        SetState(MediaPlaybackState.Reconnecting);
+        StartReconnectAttempt(failedGeneration, delay);
+    }
+
+    private void StartReconnectAttempt(long failedGeneration, TimeSpan delay)
+    {
+        var cts = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _reconnectCts, cts);
+        previous?.Cancel();
+        previous?.Dispose();
+
+        _ = Task.Run(async () =>
+        {
+            var token = cts.Token;
+            try
+            {
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, token).ConfigureAwait(false);
+                }
+
+                await _gate.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    if (_disposed || token.IsCancellationRequested ||
+                        failedGeneration != Interlocked.Read(ref _peerConnectionGeneration))
+                    {
+                        return;
+                    }
+
+                    MediaSource? source;
+                    MediaOpenOptions openOptions;
+                    lock (_sync)
+                    {
+                        source = _source;
+                        openOptions = _options;
+                    }
+
+                    if (source is null)
+                    {
+                        return;
+                    }
+
+                    await StopInternalAsync(token, preserveReconnectLoop: true).ConfigureAwait(false);
+                    await OpenDedicatedSessionCoreAsync(source, openOptions, token).ConfigureAwait(false);
+                    _playbackStopwatch.Restart();
+                    await _videoSink.StartVideoSink().ConfigureAwait(false);
+                    _audioOutput.Resume();
+                    _framePool.StartAcceptingReturns();
+                    lock (_sync)
+                    {
+                        _reconnectConsecutiveFailures = 0;
+                        _reconnectNextDelay = TimeSpan.Zero;
+                        _reconnectRecoveryCount++;
+                    }
+
+                    SetState(MediaPlaybackState.Playing);
+                    StartKeyFrameRequester();
+                }
+                finally
+                {
+                    _gate.Release();
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogWarning("WebRTC reconnect attempt failed.", ex);
+                if (!_disposed && !token.IsCancellationRequested)
+                {
+                    HandlePeerConnectionFailed(Interlocked.Read(ref _peerConnectionGeneration), RTCIceConnectionState.failed);
+                }
+            }
+        });
+    }
+
+    private void CancelReconnectLoop()
+    {
+        var previous = Interlocked.Exchange(ref _reconnectCts, null);
+        if (previous is not null)
+        {
+            try
+            {
+                previous.Cancel();
+            }
+            finally
+            {
+                previous.Dispose();
+            }
+        }
+    }
+
+    private void LogWarning(string message, Exception? exception = null)
+    {
+        if (_logger is not null)
+        {
+            _logger.LogWarning(exception, "{Message}", message);
+        }
+        else if (exception is not null)
+        {
+            Trace.TraceWarning("{0}: {1}", message, exception);
+        }
+        else
+        {
+            Trace.TraceWarning("{0}", message);
+        }
+    }
+
+    bool ISharedWebRtcConsumer.SupportsD3D11Texture =>
+        Volatile.Read(ref _videoOutput)?.Supports(MediaFrameStorageKind.D3D11Texture, MediaPixelFormat.Unknown) == true;
+
+    void ISharedWebRtcConsumer.DeliverSharedFrame(IMediaFrameLease frameLease) =>
+        DeliverFrame(frameLease);
+
+    void ISharedWebRtcConsumer.OnSharedStateChanged(MediaPlaybackState state) =>
+        SetState(state);
+
+    void ISharedWebRtcConsumer.OnSharedError(MediaPlaybackError error) =>
+        ReportError(error);
+
+    void ISharedWebRtcConsumer.OnSharedAudioSamples(ReadOnlyMemory<short> samples)
+    {
+        var handlers = AudioSamplesReceived;
+        if (handlers is not null)
+        {
+            PublishAudioSamples(handlers, samples);
+        }
+    }
+
+    internal void SetHardwareTextureOutputAllowed(bool allowed)
+    {
+        lock (_sync)
+        {
+            _decoder.CanOutputD3D11Texture = allowed && OperatingSystem.IsWindows();
         }
     }
 

@@ -40,6 +40,7 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
         private IMediaPlayerFactory? _innerFactory;
         private IMediaVideoOutput? _videoOutput;
         private double _playbackRate = 1d;
+        private bool _isLooping;
         private double _volume = 1d;
         private bool _isMuted;
         private bool _disposed;
@@ -61,6 +62,28 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
         public MediaCapabilities Capabilities => CurrentPlayer?.Capabilities ?? MediaCapabilities.None;
 
         public MediaDiagnostics Diagnostics => CurrentPlayer?.Diagnostics ?? MediaDiagnostics.Empty;
+
+        public MediaStreamInfo StreamInfo => CurrentPlayer?.StreamInfo ?? MediaStreamInfo.Empty;
+
+        public bool IsLooping
+        {
+            get => CurrentPlayer?.IsLooping ?? _isLooping;
+            set
+            {
+                IMediaPlayer? player;
+                lock (_sync)
+                {
+                    RuntimeCompat.NotDisposed(_disposed, this);
+                    _isLooping = value;
+                    player = _innerPlayer;
+                }
+
+                if (player is not null)
+                {
+                    player.IsLooping = value;
+                }
+            }
+        }
 
         public double PlaybackRate
         {
@@ -196,10 +219,12 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
                 IMediaPlayer? playerToDispose = null;
                 IMediaPlayer targetPlayer;
                 double requestedPlaybackRate;
+                bool requestedIsLooping;
 
                 lock (_sync)
                 {
                     requestedPlaybackRate = _playbackRate;
+                    requestedIsLooping = _isLooping;
                     if (_innerPlayer is not null && ReferenceEquals(_innerFactory, targetFactory))
                     {
                         targetPlayer = _innerPlayer;
@@ -231,6 +256,21 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
                 if (requestedPlaybackRate != 1d && targetPlayer.Capabilities.CanChangePlaybackRate)
                 {
                     targetPlayer.PlaybackRate = requestedPlaybackRate;
+                }
+
+                if (requestedIsLooping)
+                {
+                    if (targetPlayer.Capabilities.CanLoop)
+                    {
+                        targetPlayer.IsLooping = true;
+                    }
+                    else
+                    {
+                        lock (_sync)
+                        {
+                            _isLooping = false;
+                        }
+                    }
                 }
             }
             finally

@@ -356,8 +356,14 @@ public partial class MainWindow : Window
     private void RefreshPlaybackStatus(MediaPlaybackState state)
     {
         var presentation = Player.PresentationDiagnostics;
+        var stream = Player.StreamInfo;
+        var streamSummary = stream.VideoWidth > 0
+            ? $" | {stream.VideoWidth}x{stream.VideoHeight}" +
+              (stream.VideoFrameRate > 0 ? $"@{stream.VideoFrameRate:F1}fps" : string.Empty) +
+              (string.IsNullOrEmpty(stream.VideoCodec) ? string.Empty : $" ({stream.VideoCodec})")
+            : string.Empty;
         StatusTextBlock.Text =
-            $"State: {state} | Presentation: {presentation} | HW decode: {Player.IsHardwareVideoDecodingActive} | Decoder: {Player.VideoDecoderDiagnostics}";
+            $"State: {state}{streamSummary} | Presentation: {presentation} | HW decode: {Player.IsHardwareVideoDecodingActive} | Decoder: {Player.VideoDecoderDiagnostics}";
         OverlayModeTextBlock.Text = Player.EffectivePresentationMode is null
             ? $"{state} · Overlay Ready"
             : presentation;

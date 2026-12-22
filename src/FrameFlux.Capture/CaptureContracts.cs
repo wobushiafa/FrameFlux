@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace FrameFlux.Capture;
 
 /// <summary>
@@ -139,6 +141,11 @@ public sealed record CapturePlayerOptions
     public long MaxPoolRetainedBytes { get; init; } = 64L * 1024 * 1024;
 
     public bool EnableHardwareVideoOutput { get; init; } = true;
+
+    /// <summary>
+    /// Optional logger factory for capture session diagnostics and subscriber error logging.
+    /// </summary>
+    public ILoggerFactory? LoggerFactory { get; init; }
 
     public void Validate()
     {

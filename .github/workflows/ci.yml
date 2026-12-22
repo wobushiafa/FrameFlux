@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  windows:
+    name: Build & Test (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Install Android workload
+        run: dotnet workload install android
+
+      - name: Restore
+        run: dotnet restore FrameFlux.slnx
+
+      - name: Build core libraries (Release)
+        run: |
+          dotnet build src/FrameFlux.Abstractions/FrameFlux.Abstractions.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.Presentation/FrameFlux.Presentation.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.FFmpeg/FrameFlux.FFmpeg.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.Capture/FrameFlux.Capture.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.WebRtc/FrameFlux.WebRtc.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.Avalonia/FrameFlux.Avalonia.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.Avalonia.Windows/FrameFlux.Avalonia.Windows.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.Avalonia.Linux/FrameFlux.Avalonia.Linux.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.Avalonia.Android/FrameFlux.Avalonia.Android.csproj -c Release --no-restore
+          dotnet build src/FrameFlux.Wpf/FrameFlux.Wpf.csproj -c Release --no-restore
+          dotnet build examples/FrameFlux.Demo.Avalonia/FrameFlux.Demo.Avalonia.csproj -c Release --no-restore
+          dotnet build examples/FrameFlux.Demo.Wpf/FrameFlux.Demo.Wpf.csproj -c Release --no-restore
+
+      - name: Run unit & public API baseline tests
+        run: |
+          dotnet test tests/FrameFlux.FFmpeg.Tests/FrameFlux.FFmpeg.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.WebRtc.Tests/FrameFlux.WebRtc.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.Capture.Tests/FrameFlux.Capture.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.Avalonia.Linux.Tests/FrameFlux.Avalonia.Linux.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.Avalonia.Android.Tests/FrameFlux.Avalonia.Android.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.Presentation.Api.Tests/FrameFlux.Presentation.Api.Tests.csproj -c Release --no-restore --filter "FullyQualifiedName~PublicApiBaselineTests|FullyQualifiedName~MediaViewEventTests"
+
+  linux:
+    name: Build & Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Restore
+        run: dotnet restore tests/FrameFlux.FFmpeg.Tests/FrameFlux.FFmpeg.Tests.csproj && dotnet restore tests/FrameFlux.WebRtc.Tests/FrameFlux.WebRtc.Tests.csproj && dotnet restore tests/FrameFlux.Capture.Tests/FrameFlux.Capture.Tests.csproj && dotnet restore tests/FrameFlux.Avalonia.Linux.Tests/FrameFlux.Avalonia.Linux.Tests.csproj
+
+      - name: Build & Test Linux-compatible suites
+        run: |
+          dotnet test tests/FrameFlux.FFmpeg.Tests/FrameFlux.FFmpeg.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.WebRtc.Tests/FrameFlux.WebRtc.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.Capture.Tests/FrameFlux.Capture.Tests.csproj -c Release --no-restore
+          dotnet test tests/FrameFlux.Avalonia.Linux.Tests/FrameFlux.Avalonia.Linux.Tests.csproj -c Release --no-restore

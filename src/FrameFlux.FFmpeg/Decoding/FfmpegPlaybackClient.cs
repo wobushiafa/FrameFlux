@@ -37,9 +37,12 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
     private long _positionTicks;
     private long _durationTicks = -1;
     private double _playbackRate = 1d;
+    private int _isLooping;
+    private MediaStreamInfo _streamInfo = MediaStreamInfo.Empty;
     private int _isBuffering;
 
     public string VideoDecoderDiagnostics => Volatile.Read(ref _videoDecoderDiagnostics);
+    internal MediaStreamInfo StreamInfo => Volatile.Read(ref _streamInfo);
     public MediaAudioDiagnostics AudioDiagnostics =>
         Volatile.Read(ref _audioPlayback)?.Diagnostics ?? _lastAudioDiagnostics;
     public MediaSynchronizationDiagnostics SynchronizationDiagnostics =>
@@ -118,6 +121,16 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
         Volatile.Write(ref _playbackRate, rate);
         Volatile.Read(ref _audioPlayback)?.SetPlaybackRate(rate);
         _playbackSynchronizer.SetPlaybackRate(rate, Position.TotalSeconds);
+    }
+
+    internal void SetLooping(bool isLooping)
+    {
+        if (_isLive && isLooping)
+        {
+            throw new NotSupportedException("Live sources do not support looping playback.");
+        }
+
+        Volatile.Write(ref _isLooping, isLooping ? 1 : 0);
     }
 
 
@@ -296,6 +309,7 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
                     if (decoder is not null)
                     {
                         Interlocked.Exchange(ref _durationTicks, decoder.Duration?.Ticks ?? -1);
+                        Volatile.Write(ref _streamInfo, decoder.MediaStreamInfo);
                         _ = ProcessPendingSeek(decoder);
                     }
                     else if (platformDecoder is ISeekablePlatformVideoDecoder seekableDecoder)

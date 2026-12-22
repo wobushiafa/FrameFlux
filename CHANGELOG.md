@@ -2,6 +2,28 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [Unreleased]（计划 `0.3.0`）
+
+### 新增
+
+- **`NativeSurface` 透明跟随浮窗与优雅降级**：Avalonia 与 WPF 在 `NativeSurface` + 浮层下自动通过透明跟随浮窗托管上层控件（支持视口裁切、空白/`IsHitTestVisible="False"` 点击穿透、动态增删与退出/停播即销毁）；在不支持浮窗的平台或软件解码场景下沿 `NativeSurface → GpuComposition → SoftwareBitmap` 优雅降级并通过 `PresentationDiagnostics` 报告原因。
+- **点播播放完成（`Completed`）语义与无缝循环（`IsLooping`）**：新增 `MediaPlaybackState.Completed`、`IMediaPlayer.IsLooping` 与双端 `MediaView.IsLooping` / `PlaybackCompleted` 事件；支持 EOF 自动循环或从 `Completed` 状态一键从头重播。
+- **结构化流元数据与画面旋转/镜像**：新增 `MediaStreamInfo`（原生分辨率、帧率、音视频编解码器、采样率、声道与源旋转角）与 `MediaVideoRotation`；FFmpeg 自动解析 `displaymatrix` 旋转元数据，双端 `MediaView` 暴露 `StreamInfo`、`NaturalVideoWidth`、`NaturalVideoHeight`、`VideoRotation` 与 `IsMirrored`（水平镜像）。
+- **WebRTC Opus 解码、自动重连与同源共享**：`FrameFlux.WebRtc` 新增 `IWebRtcAudioDecoder` 与基于 FFmpeg `libavcodec` 的 `FfmpegWebRtcOpusAudioDecoder`（自动优先协商 Opus 并兼容 PCMA/PCMU）、按 `MediaReconnectOptions` 指数退避重连、进程内 `WebRtcSessionPool`（真正实现 `SessionSharing = Shared`），并对齐 `Audio.GainDecibels`、`Audio.OutputDeviceId`、`Audio.BufferDuration`、`Network.OpenTimeout`、`Video.MaximumWidth/Height/MaximumFrameRate` 与 `ILoggerFactory`。
+- **多路视图共享心跳调度器与自动化 CI**：Avalonia / WPF 引入 `MediaViewRefreshScheduler` 共享单一 200ms 刷新定时器以降低多路监控墙开销；新增 `.github/workflows/ci.yml` 自动在 Windows 与 Linux 执行多目标构建、全量单测与公共 API 基线校验。
+
+### 变更（含破坏性变更）
+
+- **BREAKING CHANGE**：将 `RoutingMediaPlayerFactory` 与 `MediaPlayerRoute` 从 `FrameFlux.Capture` 迁移至 `FrameFlux.Abstractions`（`FrameFlux` 命名空间），并在 `FrameFlux.WebRtc` 新增 `WebRtcSource.IsWebRtcSource`。
+- **BREAKING CHANGE**：`WebRtcMediaPlayer.Volume` 越界或非有限值改为抛出 `ArgumentOutOfRangeException`（与 FFmpeg/Capture 保持一致，UI 钳位统一由 `MediaView` 负责）。
+- **依赖图与打包清理**：移除 `FrameFlux.WebRtc` 对 `FrameFlux.Presentation` 的冗余引用；将 `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` 在 `net8.0` 下的 `NAudio` 元包拆细为最小子包（`NAudio.Core` / `NAudio.Wasapi` / `NAudio.WinMM`）；移除 `FrameFlux.Capture` 暂无实现的 `net10.0-android` 空壳目标框架；`CapturePlayerOptions` 新增可选 `ILoggerFactory`。
+- **双端 `MediaView` 可绑定性与视觉隔离**：Avalonia / WPF 暴露 `PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`Overlay`（WPF 对称属性）与 `Background`（Avalonia），WPF 通过 `AddVisualChild` 隔离内部视频宿主与公开 `Children`。
+
+### 修复
+
+- 修复 `MediaView` 忽略 `PlayerFactory` 延迟绑定变更、`StartAsync`/`StopAsync` 未取消挂起 `ScheduleRestart`、`ScheduleRestart` 在无 `SynchronizationContext` 场景误切线程池，以及等值 `OpenOptions` 触发无效重启的问题。
+- 对齐三引擎硬件纹理输出下的按需单帧快照（零常规 GPU→CPU 回读）、逐订阅方 `FrameReceived` 异常隔离、软件输出 `ClipToBounds`/`IsHitTestVisible` 以及 `NativeSurfaceFailed`/`GpuCompositionFailed` 精确错误码。
+
 ## [0.2.2] - 2026-12-17
 
 ### 新增

@@ -8,5 +8,6 @@ internal enum PlaybackConnectionState
     Reconnecting,
     Stopped,
     Failed,
-    Buffering
+    Buffering,
+    Completed
 }

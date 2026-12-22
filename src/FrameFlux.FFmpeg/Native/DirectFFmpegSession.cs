@@ -224,6 +224,59 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             _api.CodecMajorVersion,
             _api.FormatMajorVersion);
 
+    internal MediaStreamInfo GetMediaStreamInfo()
+    {
+        if (_stream == IntPtr.Zero || _codecParameters == IntPtr.Zero)
+        {
+            return MediaStreamInfo.Empty;
+        }
+
+        var nativeInfo = GetStreamInfo();
+        var frameRate = nativeInfo.FrameRateDenominator > 0 && nativeInfo.FrameRateNumerator > 0
+            ? (double)nativeInfo.FrameRateNumerator / nativeInfo.FrameRateDenominator
+            : 0d;
+        if (!double.IsFinite(frameRate) || frameRate < 0d)
+        {
+            frameRate = 0d;
+        }
+
+        var videoCodec = Marshal.PtrToStringUTF8(_api.AvCodecGetName(
+            Marshal.ReadInt32(_codecParameters, sizeof(int))));
+        string? audioCodec = null;
+        var audioSampleRate = 0;
+        var audioChannels = 0;
+        if (_audioStream != IntPtr.Zero)
+        {
+            var audioParameters = FFmpegAbi.GetCodecParameters(_audioStream);
+            if (audioParameters != IntPtr.Zero)
+            {
+                audioCodec = Marshal.PtrToStringUTF8(_api.AvCodecGetName(
+                    Marshal.ReadInt32(audioParameters, sizeof(int))));
+            }
+
+            if (_audioResampler is not null)
+            {
+                audioSampleRate = _audioResampler.InputSampleRate;
+                audioChannels = _audioResampler.InputChannels;
+            }
+        }
+
+        var rotation = FFmpegAbi.ReadVideoRotationDegrees(
+            _api,
+            _stream,
+            _codecParameters,
+            _api.CodecMajorVersion);
+        return new MediaStreamInfo(
+            nativeInfo.Width,
+            nativeInfo.Height,
+            frameRate,
+            videoCodec,
+            audioCodec,
+            audioSampleRate,
+            audioChannels,
+            rotation);
+    }
+
     internal int Seek(long timestamp)
     {
         if (_formatContext == IntPtr.Zero || (!_packetReader && _codecContext == IntPtr.Zero))
@@ -1414,6 +1467,65 @@ internal static class FFmpegAbi
 
         var bitRateOffset = Align(formatOffset + sizeof(int), NativeInt64Alignment);
         return bitRateOffset + sizeof(long) + sizeof(int) * 4;
+    }
+
+    internal static int ReadVideoRotationDegrees(
+        FFmpegApi api,
+        IntPtr stream,
+        IntPtr codecParameters,
+        int codecMajorVersion)
+    {
+        const int avPktDataDisplayMatrix = 5;
+        if (api.AvDisplayRotationGet is null)
+        {
+            return 0;
+        }
+
+        if (codecMajorVersion >= 61 &&
+            codecParameters != IntPtr.Zero &&
+            api.AvPacketSideDataGet is not null)
+        {
+            var extraDataOffset = Align(12, IntPtr.Size);
+            var extraDataSizeOffset = extraDataOffset + IntPtr.Size;
+            var sideDataOffset = Align(extraDataSizeOffset + sizeof(int), IntPtr.Size);
+            var sideDataCountOffset = sideDataOffset + IntPtr.Size;
+            var sideData = Marshal.ReadIntPtr(codecParameters, sideDataOffset);
+            var sideDataCount = Marshal.ReadInt32(codecParameters, sideDataCountOffset);
+            if (sideData != IntPtr.Zero && sideDataCount is > 0 and <= 256)
+            {
+                var entry = api.AvPacketSideDataGet(sideData, sideDataCount, avPktDataDisplayMatrix);
+                if (entry != IntPtr.Zero)
+                {
+                    var matrixPtr = Marshal.ReadIntPtr(entry, 0);
+                    if (matrixPtr != IntPtr.Zero)
+                    {
+                        return NormalizeRotationDegrees(-api.AvDisplayRotationGet(matrixPtr));
+                    }
+                }
+            }
+        }
+
+        if (stream != IntPtr.Zero && api.AvStreamGetSideData is not null)
+        {
+            var matrixPtr = api.AvStreamGetSideData(stream, avPktDataDisplayMatrix, out var size);
+            if (matrixPtr != IntPtr.Zero && size >= 36)
+            {
+                return NormalizeRotationDegrees(-api.AvDisplayRotationGet(matrixPtr));
+            }
+        }
+
+        return 0;
+    }
+
+    internal static int NormalizeRotationDegrees(double clockwiseDegrees)
+    {
+        if (!double.IsFinite(clockwiseDegrees))
+        {
+            return 0;
+        }
+
+        var normalized = ((int)Math.Round(clockwiseDegrees) % 360 + 360) % 360;
+        return ((normalized + 45) / 90 * 90) % 360;
     }
 
     private static int GetPacketPtsOffset() => Align(IntPtr.Size, NativeInt64Alignment);

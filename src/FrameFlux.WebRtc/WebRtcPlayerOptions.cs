@@ -1,4 +1,5 @@
 using System.Net.Http;
+using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
 
 namespace FrameFlux.WebRtc;
@@ -61,9 +62,19 @@ public sealed class WebRtcPlayerOptions
     public IWebRtcVideoDecoder? VideoDecoder { get; init; }
 
     /// <summary>
+    /// Optional custom audio decoder instance (for example Opus).
+    /// </summary>
+    public IWebRtcAudioDecoder? AudioDecoder { get; init; }
+
+    /// <summary>
     /// Optional custom audio output instance.
     /// </summary>
     public IWebRtcAudioOutput? AudioOutput { get; init; }
+
+    /// <summary>
+    /// Optional logger factory for WebRTC diagnostics and lifecycle warnings.
+    /// </summary>
+    public ILoggerFactory? LoggerFactory { get; init; }
 
     /// <summary>
     /// Maximum buffer count for the unmanaged frame pool. Defaults to 8.

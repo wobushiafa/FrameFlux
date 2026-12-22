@@ -24,7 +24,7 @@ Player.PlayerFactory = new FfmpegMediaPlayerFactory();
 - **`GpuComposition`（Windows 默认推荐）**：将解码器 D3D11 纹理转换为共享 BGRA 纹理并通过 D3D9Ex 提供给 WPF `D3DImage`。`MediaView` 继承自 `Grid`，其内部渲染表面宿主与公开 `Children` 视觉隔离（`Children.Clear()` 不会破坏视频渲染器），既支持直接添加子元素也支持与 Avalonia 对称的 `Overlay` 依赖属性。
 - **`NativeSurface`**：通过托管在子 HWND 内的 DXGI SwapChain 直接投屏，延迟最低；当存在浮层（`Overlay` 或 `Children`）且控件挂载于顶层 `Window` 时，控件内部会通过 `AllowsTransparency` 透明跟随浮窗托管浮层（支持视口裁切与空白/`IsHitTestVisible="False"` 穿透，退出 `NativeSurface` 或停止时自动归还）；若宿主非顶层 `Window` 或透明浮窗不可用，则自动优雅回退至 `GpuComposition`（再回退 `SoftwareBitmap`）。
 - **`SoftwareBitmap`**：基于 `WriteableBitmap` 的 CPU 渲染路径，兼容性最佳，支持浮层与快照。
-- **响应式绑定**：`PlayerFactory` 支持在 `Source` 之后延迟绑定就绪后自动触发 `AutoPlay`；`PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics` 均作为依赖属性暴露，可直接参与 MVVM 数据绑定。
+- **响应式绑定与画面控制**：`PlayerFactory` 支持在 `Source` 之后延迟绑定就绪后自动触发 `AutoPlay`；支持 `IsLooping`、`VideoRotation`（自动纠正源旋转角或显式 0/90/180/270°）、`IsMirrored`（水平镜像）与 `PlaybackCompleted` 事件；`PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`StreamInfo`、`NaturalVideoWidth`、`NaturalVideoHeight` 均作为依赖属性暴露，且多路控件共享单一 200ms 刷新调度器。
 
 ```csharp
 Player.OpenOptions = new MediaOpenOptions

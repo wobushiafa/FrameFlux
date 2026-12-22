@@ -359,6 +359,56 @@ public sealed class CaptureMediaPlayerTests
     }
 
     [Fact]
+    public async Task CaptureMediaPlayer_ExposesStreamInfo_AndLogsErrorsToInjectedLoggerFactory()
+    {
+        using var pool = new CaptureSessionPool();
+        var loggerFactory = new RecordingLoggerFactory();
+        FakeCaptureBackend? backend = null;
+        await using var player = new CaptureMediaPlayer(
+            new CapturePlayerOptions { LoggerFactory = loggerFactory },
+            pool,
+            bufferPool => backend = new FakeCaptureBackend(bufferPool, pairedAudioId: "audio-1"),
+            (audioId, _, vol, muted) => new FakeAudioLoopback(audioId, vol, muted));
+
+        player.FrameReceived += (_, _) => throw new InvalidOperationException("boom");
+        await player.OpenAsync(CaptureSource.FromDeviceIndex(0));
+        await player.PlayAsync();
+
+        Assert.True(player.StreamInfo.VideoWidth > 0);
+        Assert.True(player.StreamInfo.VideoHeight > 0);
+        Assert.Equal("pcm_s16le", player.StreamInfo.AudioCodec);
+
+        backend!.EmitFrame(64, 48, emitD3D11: false, emitCpu: true);
+        Assert.NotEmpty(loggerFactory.Warnings);
+    }
+
+    private sealed class RecordingLoggerFactory : Microsoft.Extensions.Logging.ILoggerFactory
+    {
+        public List<string> Warnings { get; } = [];
+        public void AddProvider(Microsoft.Extensions.Logging.ILoggerProvider provider) { }
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => new RecordingLogger(Warnings);
+        public void Dispose() { }
+
+        private sealed class RecordingLogger(List<string> warnings) : Microsoft.Extensions.Logging.ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+            public void Log<TState>(
+                Microsoft.Extensions.Logging.LogLevel logLevel,
+                Microsoft.Extensions.Logging.EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (logLevel >= Microsoft.Extensions.Logging.LogLevel.Warning)
+                {
+                    warnings.Add(formatter(state, exception));
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task SharedSession_SeparatesSessionsWhenWinUsbBackendOrBandwidthOptionsDiffer()
     {
         using var pool = new CaptureSessionPool();
@@ -515,7 +565,9 @@ public sealed class CaptureMediaPlayerTests
         public bool Started { get; private set; }
         public bool Disposed { get; private set; }
 
-        public MediaAudioDiagnostics Diagnostics => MediaAudioDiagnostics.Empty;
+        public MediaAudioDiagnostics Diagnostics => Started
+            ? new MediaAudioDiagnostics("FakeWasapi", DeviceId, "Fake Mic", 48000, 2, TimeSpan.FromMilliseconds(100), TimeSpan.Zero, true, 0, null)
+            : MediaAudioDiagnostics.Empty;
 
         public void SetVolume(double volume, bool isMuted, double gainDecibels)
         {

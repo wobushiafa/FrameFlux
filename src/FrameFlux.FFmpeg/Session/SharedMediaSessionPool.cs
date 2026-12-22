@@ -90,6 +90,8 @@ internal sealed class SharedMediaSessionEntry : IAsyncDisposable
 
     internal MediaDiagnostics Diagnostics => _session.Diagnostics;
 
+    internal MediaStreamInfo StreamInfo => _session.StreamInfo;
+
     internal double Volume
     {
         get => _session.Volume;
@@ -535,6 +537,8 @@ internal sealed class SharedMediaSessionLease : IFfmpegMediaSession
     public MediaPlaybackState State => _state;
 
     public MediaDiagnostics Diagnostics => _entry.Diagnostics;
+
+    public MediaStreamInfo StreamInfo => _entry.StreamInfo;
 
     internal IMediaVideoOutput? VideoOutput => _videoOutput;
 

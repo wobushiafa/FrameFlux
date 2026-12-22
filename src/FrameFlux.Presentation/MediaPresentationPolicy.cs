@@ -29,6 +29,24 @@ internal static class MediaPresentationPolicy
                effectiveMode == MediaVideoPresentationMode.NativeSurface;
     }
 
+    internal static int ResolveEffectiveRotationDegrees(
+        MediaVideoRotation requested,
+        int streamRotationDegrees) =>
+        requested switch
+        {
+            MediaVideoRotation.Degrees0 => 0,
+            MediaVideoRotation.Degrees90 => 90,
+            MediaVideoRotation.Degrees180 => 180,
+            MediaVideoRotation.Degrees270 => 270,
+            _ => (((streamRotationDegrees % 360) + 360) % 360) switch
+            {
+                90 => 90,
+                180 => 180,
+                270 => 270,
+                _ => 0
+            }
+        };
+
     internal static MediaPresentationPlan Resolve(
         MediaVideoPresentationMode requestedMode,
         MediaOpenOptions options,
@@ -36,7 +54,8 @@ internal static class MediaPresentationPolicy
         bool nativeSurfaceAvailable,
         bool hasOverlay,
         bool nativeOverlaySupported = false,
-        string? nativeOverlayUnavailableReason = null)
+        string? nativeOverlayUnavailableReason = null,
+        bool requiresVideoTransform = false)
     {
         RuntimeCompat.NotNull(options, nameof(options));
         options.Validate();
@@ -116,7 +135,7 @@ internal static class MediaPresentationPolicy
                     Diagnostics: $"GpuComposition -> SoftwareBitmap ({gpuReason})");
 
             case MediaVideoPresentationMode.NativeSurface:
-                if (canUseNativeSurface && (!hasOverlay || nativeOverlaySupported))
+                if (canUseNativeSurface && !requiresVideoTransform && (!hasOverlay || nativeOverlaySupported))
                 {
                     var usesNativeOverlayHost = hasOverlay && nativeOverlaySupported;
                     return new MediaPresentationPlan(
@@ -135,9 +154,11 @@ internal static class MediaPresentationPolicy
                     ? "Native surface unavailable"
                     : softwareOnly
                         ? "SoftwareOnly decoding"
-                        : string.IsNullOrWhiteSpace(nativeOverlayUnavailableReason)
-                            ? "Native overlay unsupported"
-                            : nativeOverlayUnavailableReason;
+                        : requiresVideoTransform
+                            ? "Video rotation/mirroring requires composited presentation"
+                            : string.IsNullOrWhiteSpace(nativeOverlayUnavailableReason)
+                                ? "Native overlay unsupported"
+                                : nativeOverlayUnavailableReason;
 
                 if (canUseGpuComposition)
                 {

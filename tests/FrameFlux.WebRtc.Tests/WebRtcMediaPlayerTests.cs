@@ -1152,6 +1152,199 @@ public sealed class WebRtcMediaPlayerTests
         Assert.Equal("Synthetic failure", player.Diagnostics.LastError);
     }
 
+    [Fact]
+    public async Task WebRtcMediaPlayer_OpusAudioDecoder_AndGainDecibels_ProduceGainedPcmAndStreamInfo()
+    {
+        var audioOutput = new CapturingWebRtcAudioOutput();
+        var opusDecoder = new StubOpusAudioDecoder([1000, -1000, 20000, -20000], sampleRate: 48000, channels: 2);
+        await using var player = new WebRtcMediaPlayer(new WebRtcPlayerOptions
+        {
+            AudioOutput = audioOutput,
+            AudioDecoder = opusDecoder
+        });
+
+        // Set state = Playing and options with +6 dB (~2x linear gain) via reflection for pure unit verification.
+        var optionsField = typeof(WebRtcMediaPlayer).GetField("_options", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var stateField = typeof(WebRtcMediaPlayer).GetField("_state", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        optionsField.SetValue(player, new MediaOpenOptions
+        {
+            Audio = new MediaAudioOptions { IsEnabled = true, GainDecibels = 6d }
+        });
+        stateField.SetValue(player, MediaPlaybackState.Playing);
+
+        ReadOnlyMemory<short> receivedSamples = default;
+        player.AudioSamplesReceived += (_, samples) => receivedSamples = samples;
+
+        var onAudioMethod = typeof(WebRtcMediaPlayer).GetMethod(
+            "OnAudioFrameReceived",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var encodedFrame = new EncodedAudioFrame(
+            0,
+            new AudioFormat(AudioCodecsEnum.OPUS, 111, 48000, 2),
+            0,
+            [0xFC, 0x01, 0x02]);
+        onAudioMethod.Invoke(player, [encodedFrame]);
+
+        Assert.Equal(48000, audioOutput.SampleRate);
+        Assert.Equal(2, audioOutput.Channels);
+        Assert.Equal(4, receivedSamples.Length);
+        // +6 dB doubles amplitude (~1.995x) and clamps 20000*2 to short.MaxValue (32767).
+        Assert.InRange(receivedSamples.Span[0], 1950, 2050);
+        Assert.InRange(receivedSamples.Span[1], -2050, -1950);
+        Assert.Equal(short.MaxValue, receivedSamples.Span[2]);
+        Assert.Equal(short.MinValue, receivedSamples.Span[3]);
+        Assert.Equal("opus", player.StreamInfo.AudioCodec);
+        Assert.Equal(48000, player.StreamInfo.AudioSampleRate);
+        Assert.Equal(2, player.StreamInfo.AudioChannels);
+    }
+
+    [Fact]
+    public async Task WebRtcMediaPlayer_ReconnectPolicy_TransitionsToReconnectingOrFaulted()
+    {
+        var handleFailed = typeof(WebRtcMediaPlayer).GetMethod(
+            "HandlePeerConnectionFailed",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var optionsField = typeof(WebRtcMediaPlayer).GetField("_options", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var stateField = typeof(WebRtcMediaPlayer).GetField("_state", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var endpointKindField = typeof(WebRtcMediaPlayer).GetField("_endpointKind", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        // 1. Live WHEP endpoint + Reconnect enabled -> Reconnecting with backoff diagnostics.
+        await using var reconnectingPlayer = new WebRtcMediaPlayer();
+        endpointKindField.SetValue(reconnectingPlayer, WebRtcEndpointKind.Whep);
+        optionsField.SetValue(reconnectingPlayer, new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                Reconnect = new MediaReconnectOptions
+                {
+                    IsEnabled = true,
+                    InitialDelay = TimeSpan.FromSeconds(5),
+                    MaximumDelay = TimeSpan.FromSeconds(30),
+                    MaximumAttempts = 3
+                }
+            }
+        });
+        stateField.SetValue(reconnectingPlayer, MediaPlaybackState.Playing);
+        handleFailed.Invoke(reconnectingPlayer, [0L, RTCIceConnectionState.failed]);
+
+        Assert.Equal(MediaPlaybackState.Reconnecting, reconnectingPlayer.State);
+        Assert.Equal(1, reconnectingPlayer.Diagnostics.Reconnect.ConsecutiveFailures);
+        Assert.Equal(1, reconnectingPlayer.Diagnostics.Reconnect.TotalAttempts);
+        Assert.Equal(TimeSpan.FromSeconds(5), reconnectingPlayer.Diagnostics.Reconnect.NextDelay);
+
+        // 2. Reconnect disabled -> Faulted immediately.
+        await using var nonReconnectingPlayer = new WebRtcMediaPlayer();
+        endpointKindField.SetValue(nonReconnectingPlayer, WebRtcEndpointKind.Whep);
+        optionsField.SetValue(nonReconnectingPlayer, new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                Reconnect = new MediaReconnectOptions { IsEnabled = false }
+            }
+        });
+        stateField.SetValue(nonReconnectingPlayer, MediaPlaybackState.Playing);
+        handleFailed.Invoke(nonReconnectingPlayer, [0L, RTCIceConnectionState.failed]);
+
+        Assert.Equal(MediaPlaybackState.Faulted, nonReconnectingPlayer.State);
+    }
+
+    [Fact]
+    public async Task WebRtcMediaPlayer_MaximumFrameRateAndDimensions_PaceAndDownscaleFrames()
+    {
+        await using var player = new WebRtcMediaPlayer();
+        var output = new DimensionCapturingOutput();
+        player.VideoOutput = output;
+
+        var optionsField = typeof(WebRtcMediaPlayer).GetField("_options", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var stateField = typeof(WebRtcMediaPlayer).GetField("_state", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        optionsField.SetValue(player, new MediaOpenOptions
+        {
+            Video = new MediaVideoOptions
+            {
+                MaximumWidth = 32,
+                MaximumHeight = 32,
+                MaximumFrameRate = 1d
+            }
+        });
+        stateField.SetValue(player, MediaPlaybackState.Playing);
+
+        using var pool = new WebRtcFrameBufferPool();
+        WebRtcMediaFrameLease CreateYuvFrame(int w, int h)
+        {
+            var size = w * h * 3 / 2;
+            var buf = pool.Rent(size);
+            var lease = new WebRtcMediaFrameLease(buf, size, pool);
+            lease.ResetYuv420P(w, h, w, w / 2);
+            return lease;
+        }
+
+        // First frame (64x32) downscales to 32x16.
+        player.DeliverFrame(CreateYuvFrame(64, 32));
+        Assert.Equal(1, output.PresentedCount);
+        Assert.Equal(32, output.LastWidth);
+        Assert.Equal(16, output.LastHeight);
+        Assert.Equal(64, player.StreamInfo.VideoWidth);
+        Assert.Equal(32, player.StreamInfo.VideoHeight);
+
+        // Immediate second frame exceeds MaximumFrameRate = 1 fps and is dropped.
+        player.DeliverFrame(CreateYuvFrame(64, 32));
+        Assert.Equal(1, output.PresentedCount);
+        Assert.Equal(1, player.Diagnostics.Synchronization.DroppedVideoFrames);
+    }
+
+    private sealed class StubOpusAudioDecoder(short[] samples, int sampleRate, int channels) : IWebRtcAudioDecoder
+    {
+        public bool CanDecode(AudioCodecsEnum codec) => codec == AudioCodecsEnum.OPUS;
+
+        public bool TryDecode(
+            ReadOnlySpan<byte> encodedPayload,
+            AudioFormat format,
+            out short[] pcmSamples,
+            out int outSampleRate,
+            out int outChannels)
+        {
+            pcmSamples = (short[])samples.Clone();
+            outSampleRate = sampleRate;
+            outChannels = channels;
+            return true;
+        }
+
+        public void Reset() { }
+        public void Dispose() { }
+    }
+
+    private sealed class CapturingWebRtcAudioOutput : IWebRtcAudioOutput
+    {
+        public bool IsSupported => true;
+        public int SampleRate { get; private set; }
+        public int Channels { get; private set; }
+        public void EnsureFormat(int sampleRate, int channels) { SampleRate = sampleRate; Channels = channels; }
+        public void WriteSamples(ReadOnlySpan<short> samples) { }
+        public void SetVolume(double volume, bool isMuted) { }
+        public void Pause() { }
+        public void Resume() { }
+        public void Reset() { }
+        public void Dispose() { }
+    }
+
+    private sealed class DimensionCapturingOutput : IMediaVideoOutput
+    {
+        public MediaFrameStorageKind PreferredFrameStorage => MediaFrameStorageKind.CpuMemory;
+        public int PresentedCount { get; private set; }
+        public int LastWidth { get; private set; }
+        public int LastHeight { get; private set; }
+        public bool Supports(MediaFrameStorageKind storageKind, MediaPixelFormat pixelFormat) =>
+            storageKind == MediaFrameStorageKind.CpuMemory && pixelFormat == MediaPixelFormat.Bgra32;
+        public bool TryPresent(IMediaFrameLease frame)
+        {
+            PresentedCount++;
+            LastWidth = frame.Width;
+            LastHeight = frame.Height;
+            frame.Dispose();
+            return true;
+        }
+    }
+
     private sealed class TrackingWebRtcAudioOutput : IWebRtcAudioOutput
     {
         public bool IsSupported => true;

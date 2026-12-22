@@ -70,7 +70,17 @@ public enum MediaPlaybackState
     Stopping,
     Stopped,
     Faulted,
-    Buffering
+    Buffering,
+    Completed
+}
+
+public enum MediaVideoRotation
+{
+    Auto,
+    Degrees0,
+    Degrees90,
+    Degrees180,
+    Degrees270
 }
 
 public sealed record MediaPlaybackError(
