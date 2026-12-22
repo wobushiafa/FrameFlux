@@ -27,11 +27,11 @@
 
 | 能力维度 | 核心特性 |
 | --- | --- |
-| **🎬 三引擎统一契约** | **FFmpeg**（本地文件、HTTP/HTTPS 点播、HLS、RTSP/RTSPS，兼容 FFmpeg 6/7/8/9 ABI）、**WebRTC**（WHEP、WHIP、go2rtc WebSocket 含被动 ICE TCP、`webrtc://`、Direct SDP/JSON）、**本地 USB 采集**（Windows Media Foundation / 可选 WinUSB UVC + WASAPI，Linux V4L2 + DMA-BUF + ALSA）。 |
-| **🔀 统一路由与同源共享** | `RoutingMediaPlayerFactory` 让单个 `MediaView` 自动按 URI 分发到不同引擎；`MediaSessionSharingMode.Shared` 支持多视图共享同一物理直播流或摄像头（可混合 GPU/CPU 呈现模式）。 |
-| **🚀 全平台硬件零拷贝** | **Windows**：D3D11VA / D3D11 共享纹理合成与 DXGI SwapChain；**Linux**：VAAPI / V4L2 DRM PRIME DMA-BUF + EGLImage；**Android**：MediaCodec + `SurfaceTexture` 外部 OES 纹理（API 24+，64 位 16 KB 页对齐）。 |
-| **🎛️ 完整播放与采集控制** | 1024 级异步预读队列、HTTP 起播/重缓冲（`Buffering`）、指数退避+抖动断线重连、0.25x~4.0x `atempo` 变速不变调、毫秒级 Seek、自定义采集输出缩放与 USB 物理端口拓扑定位。 |
-| **📊 诊断与高度可扩展** | 实时暴露硬解状态、音画同步偏移、音频缓冲与重连统计及 OpenTelemetry 指标；开放 `FrameReceived` 逐帧抽帧、`CaptureSnapshotAsync` 快照以及自定义 `IMediaVideoOutput` / `IMediaAudioOutput` / `IWebRtcVideoDecoder` / `IWebRtcAudioOutput`。 |
+| **🎬 三引擎统一契约** | **FFmpeg**（本地文件、HTTP/HTTPS 点播、HLS、RTSP/RTSPS，兼容 FFmpeg 6/7/8/9 ABI）、**WebRTC**（WHEP、WHIP、go2rtc WebSocket 含被动 ICE TCP、`webrtc://`、Direct SDP/JSON、Opus/G.711、自动重连与同源共享）、**本地 USB 采集**（Windows Media Foundation / 可选 WinUSB UVC + WASAPI，Linux V4L2 + DMA-BUF + ALSA）。 |
+| **🔀 统一路由与同源共享** | `FrameFlux.Abstractions` 内置 `RoutingMediaPlayerFactory` 让单个 `MediaView` 自动按 URI 分发到不同引擎；`MediaSessionSharingMode.Shared` 支持 FFmpeg、WebRTC 与 Capture 多视图共享同一物理流。 |
+| **🚀 全平台硬件零拷贝** | **Windows**：D3D11VA / D3D11 共享纹理合成与 DXGI SwapChain；**Linux**：VAAPI / V4L2 DRM PRIME DMA-BUF + EGLImage；**Android**：MediaCodec + `SurfaceTexture` 外部 OES 纹理（API 24+，64 位 16 KB 页对齐）；`NativeSurface` 桌面端支持透明跟随浮窗与优雅降级。 |
+| **🎛️ 完整播放与采集控制** | 1024 级异步预读队列、HTTP 起播/重缓冲（`Buffering`）、点播 `Completed` 语义与无缝循环（`IsLooping`）、0.25x~4.0x `atempo` 变速不变调、毫秒级 Seek、自动解析旋转角与水平镜像、自定义采集输出缩放与 USB 物理端口拓扑定位。 |
+| **📊 诊断与高度可扩展** | 实时暴露结构化 `MediaStreamInfo`、硬解状态、音画同步偏移、音频缓冲与重连统计、`ILoggerFactory` 与 OpenTelemetry 指标；开放 `FrameReceived` 逐帧抽帧、硬件按需快照以及自定义 `IMediaVideoOutput` / `IMediaAudioOutput` / `IWebRtcVideoDecoder` / `IWebRtcAudioDecoder` / `IWebRtcAudioOutput`。 |
 
 ---
 
@@ -80,22 +80,22 @@ flowchart LR
 | **本地 USB 采集设备** | `capture://video/0`<br/>`capture://video/device?usbPort=1` | `CaptureMediaPlayer` | Windows（MF 默认 / 可选 WinUSB UVC）与 Linux（V4L2）、自定义缩放、伴随音频、热拔插重连 |
 
 > [!NOTE]
-> HTTP 点播的实际 Seek 能力取决于服务端是否支持随机读取与容器索引；WebRTC 当前内置 G.711 PCMA/PCMU 音频解码。本地 USB 采集默认采用系统原生驱动，Windows 平台另提供显式可选的用户态 WinUSB UVC 后端，完整参数与注意事项请参阅 [FrameFlux.Capture 说明](src/FrameFlux.Capture/README.md)。
+> HTTP 点播的实际 Seek 能力取决于服务端是否支持随机读取与容器索引；WebRTC 内置 Opus（复用 FFmpeg `libavcodec`）与 G.711 PCMA/PCMU 音频解码，并支持按 `MediaReconnectOptions` 断线重连与多视图同源共享。本地 USB 采集默认采用系统原生驱动，Windows 平台另提供显式可选的用户态 WinUSB UVC 后端，完整参数与注意事项请参阅 [FrameFlux.Capture 说明](src/FrameFlux.Capture/README.md)。
 
 ---
 
 ## 📦 包选型与架构
 
-> **版本解耦策略**：12 个托管包随框架版本同步发布（当前 **`0.2.2`**，MIT 许可）；3 个可选原生 FFmpeg 资产包（`FrameFlux.FFmpeg.NativeAssets.*`，当前 **`0.2.1`**，FFmpeg 9.0.1，LGPL-3.0-or-later）仅在原生二进制升级或新增架构时独立发布，升级托管包无需重复下载原生库。
+> **版本解耦策略**：12 个托管包随框架版本同步发布（当前 **`0.3.0`**，MIT 许可）；3 个可选原生 FFmpeg 资产包（`FrameFlux.FFmpeg.NativeAssets.*`，当前 **`0.2.1`**，FFmpeg 9.0.1，LGPL-3.0-or-later）仅在原生二进制升级或新增架构时独立发布，升级托管包无需重复下载原生库。
 
 ### 按目标平台快速选包
 
-| 目标平台 | UI / 契约包（`0.2.2`） | 按需选择引擎包（`0.2.2`） | 平台渲染与原生 FFmpeg 包 |
+| 目标平台 | UI / 契约包（`0.3.0`） | 按需选择引擎包（`0.3.0`） | 平台渲染与原生 FFmpeg 包 |
 | --- | --- | --- | --- |
 | **WPF（Windows）** | `FrameFlux.Wpf` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | `FrameFlux.FFmpeg.NativeAssets.Windows`（`0.2.1`） |
-| **Avalonia（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（`0.2.2`）+ `NativeAssets.Windows`（`0.2.1`） |
-| **Avalonia（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（`0.2.2`）+ `NativeAssets.Linux`（`0.2.1`） |
-| **Avalonia（Android API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（`0.2.2`）+ `NativeAssets.Android`（`0.2.1`） |
+| **Avalonia（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（`0.3.0`）+ `NativeAssets.Windows`（`0.2.1`） |
+| **Avalonia（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（`0.3.0`）+ `NativeAssets.Linux`（`0.2.1`） |
+| **Avalonia（Android API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（`0.3.0`）+ `NativeAssets.Android`（`0.2.1`） |
 | **无 UI 后台 / 服务 / CLI** | `FrameFlux.Abstractions` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 按需引用对应平台 `NativeAssets.*`（仅用本地采集时无需 FFmpeg 包） |
 
 <details>
@@ -103,10 +103,10 @@ flowchart LR
 
 | 模块目录 | NuGet 包 | 说明 |
 | --- | --- | --- |
-| `src/FrameFlux.Abstractions` | `FrameFlux.Abstractions` | 核心契约：`IMediaPlayer`、`MediaSource`、`MediaOpenOptions`、能力、诊断与帧租约（`net8.0` / `netstandard2.1`）。 |
-| `src/FrameFlux.FFmpeg` | `FrameFlux.FFmpeg` | FFmpeg 独立播放引擎：解复用、音视频解码、时钟同步、预读缓冲与共享会话（不含原生二进制）。 |
-| `src/FrameFlux.WebRtc` | `FrameFlux.WebRtc` | 基于 SIPSorcery 的 WebRTC 实时引擎，支持 WHEP、WHIP、go2rtc 与 Direct SDP/JSON。 |
-| `src/FrameFlux.Capture` | `FrameFlux.Capture` | Windows（MF / 可选 WinUSB UVC + WASAPI）与 Linux（V4L2 + ALSA）本地采集引擎及 `RoutingMediaPlayerFactory`。 |
+| `src/FrameFlux.Abstractions` | `FrameFlux.Abstractions` | 核心契约：`IMediaPlayer`、`RoutingMediaPlayerFactory`、`MediaSource`、`MediaOpenOptions`、`MediaStreamInfo`、能力、诊断与帧租约（`net8.0` / `netstandard2.1`）。 |
+| `src/FrameFlux.FFmpeg` | `FrameFlux.FFmpeg` | FFmpeg 独立播放引擎：解复用、音视频解码、时钟同步、预读缓冲、循环/完成状态与共享会话（不含原生二进制）。 |
+| `src/FrameFlux.WebRtc` | `FrameFlux.WebRtc` | 基于 SIPSorcery 的 WebRTC 实时引擎，支持 WHEP、WHIP、go2rtc、Direct SDP/JSON、Opus/G.711、自动重连与同源共享。 |
+| `src/FrameFlux.Capture` | `FrameFlux.Capture` | Windows（MF / 可选 WinUSB UVC + WASAPI）与 Linux（V4L2 + ALSA）本地采集引擎（`net8.0` / `netstandard2.1`）。 |
 | `src/FrameFlux.FFmpeg.Android` | `FrameFlux.FFmpeg.Android` | Android MediaCodec 硬件解码器，承接 FFmpeg 解复用的 H.264/HEVC 帧。 |
 | `src/FrameFlux.Presentation` | `FrameFlux.Presentation` | UI 控件共享的生命周期调度、呈现策略与故障回退组件。 |
 | `src/FrameFlux.Rendering.Windows` | `FrameFlux.Rendering.Windows` | Windows 共享 D3D11 视频处理、共享纹理合成与 DXGI SwapChain 管线。 |
@@ -127,8 +127,8 @@ flowchart LR
 
 ```xml
 <!-- .csproj -->
-<PackageReference Include="FrameFlux.Wpf" Version="0.2.2" />
-<PackageReference Include="FrameFlux.FFmpeg" Version="0.2.2" />
+<PackageReference Include="FrameFlux.Wpf" Version="0.3.0" />
+<PackageReference Include="FrameFlux.FFmpeg" Version="0.3.0" />
 <PackageReference Include="FrameFlux.FFmpeg.NativeAssets.Windows" Version="0.2.1" />
 ```
 
@@ -197,10 +197,7 @@ using FrameFlux.WebRtc;
 Player.PlayerFactory = new RoutingMediaPlayerFactory(
     fallbackFactory: new FfmpegMediaPlayerFactory(),
     new MediaPlayerRoute(CaptureSource.IsCaptureSource, CaptureMediaPlayerFactory.Instance),
-    new MediaPlayerRoute(
-        s => s.Uri.Scheme.Equals("webrtc", StringComparison.OrdinalIgnoreCase) ||
-             s.Uri.AbsolutePath.EndsWith("/whep", StringComparison.OrdinalIgnoreCase),
-        WebRtcMediaPlayerFactory.Instance));
+    new MediaPlayerRoute(WebRtcSource.IsWebRtcSource, WebRtcMediaPlayerFactory.Instance));
 ```
 
 ```csharp
@@ -236,7 +233,7 @@ var snapshot = await player.CaptureSnapshotAsync();
 | --- | --- | :---: | --- |
 | `Automatic`（默认） | 硬件呈现可用时选 `GpuComposition`，否则选 `SoftwareBitmap` | ✅ | 绝大多数业务默认推荐 |
 | `GpuComposition` | 零 CPU 回读 GPU 纹理共享合成 | ✅ | 需要叠加控制条、字幕、识别框等 UI |
-| `NativeSurface` | 原生子窗口 / 独立交换链，最低合成开销 | ❌ | 无上层遮挡的纯画面极致性能展示 |
+| `NativeSurface` | 原生子窗口 / 独立交换链，最低合成开销 | ⚠️ 条件支持（桌面透明浮窗，否则自动降级） | 追求最低合成开销的画面展示 |
 | `SoftwareBitmap` | CPU `Bgra32` 软件位图渲染 | ✅ | 无 GPU 环境或便携截图与兼容性兜底 |
 
 > 解码策略（`MediaVideoDecodingPolicy`）与呈现模式解耦配置：`Automatic`（平台默认偏向硬解）、`HardwarePreferred`（硬解优先，失败自动回退软解）、`HardwareRequired`（强制硬解）、`SoftwareOnly`（强制软解）。
