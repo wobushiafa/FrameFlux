@@ -507,10 +507,10 @@ public sealed class WebRtcMediaPlayerTests
 
         player.Volume = 0.75d;
         Assert.Equal(0.75d, player.Volume);
-        player.Volume = 1.5d;
-        Assert.Equal(1.0d, player.Volume);
-        player.Volume = -0.5d;
-        Assert.Equal(0.0d, player.Volume);
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = 1.5d);
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = -0.5d);
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = double.NaN);
+        Assert.Equal(0.75d, player.Volume);
 
         player.IsMuted = true;
         Assert.True(player.IsMuted);
@@ -1095,6 +1095,61 @@ public sealed class WebRtcMediaPlayerTests
 
         Assert.NotNull(field);
         Assert.False(field.IsStatic);
+    }
+
+    [Theory]
+    [InlineData("webrtc://127.0.0.1/live/cam1", true)]
+    [InlineData("ws://127.0.0.1:1984/api/ws?src=cam1", true)]
+    [InlineData("wss://example.com/api/ws?src=cam1", true)]
+    [InlineData("https://example.com/live/whep", true)]
+    [InlineData("https://example.com/live/whip", true)]
+    [InlineData("http://127.0.0.1:1984/stream.html?src=cam1", true)]
+    [InlineData("file:///c:/session.sdp", true)]
+    [InlineData("file:///c:/webrtc.json", true)]
+    [InlineData("rtsp://127.0.0.1:554/stream1", false)]
+    [InlineData("capture://video/0", false)]
+    [InlineData("https://example.com/video.mp4", false)]
+    [InlineData("http://example.com/index.m3u8", false)]
+    public void WebRtcSource_IsWebRtcSource_MatchesExpectedEndpoints(string uri, bool expected)
+    {
+        var source = MediaSource.Parse(uri);
+        Assert.Equal(expected, WebRtcSource.IsWebRtcSource(source));
+        Assert.Equal(expected, WebRtcSource.IsWebRtcSource(source.Uri));
+    }
+
+    [Fact]
+    public void WebRtcSource_IsWebRtcSource_HandlesDataSdpAndNull()
+    {
+        Assert.False(WebRtcSource.IsWebRtcSource((MediaSource?)null));
+        Assert.False(WebRtcSource.IsWebRtcSource((Uri?)null));
+        Assert.True(WebRtcSource.IsWebRtcSource(WebRtcSource.FromSdp("v=0\r\n")));
+        Assert.True(WebRtcSource.IsWebRtcSource(WebRtcSource.FromJson("{\"type\":\"offer\"}")));
+    }
+
+    [Fact]
+    public async Task WebRtcMediaPlayer_FrameReceived_IsolatesThrowingSubscribers_AndReportsLastErrorInDiagnostics()
+    {
+        await using var player = new WebRtcMediaPlayer();
+        var delivered = 0;
+        EventHandler<MediaVideoFrame> handlers = (_, _) => throw new InvalidOperationException("bad subscriber");
+        handlers += (_, _) => delivered++;
+
+        var publishMethod = typeof(WebRtcMediaPlayer).GetMethod(
+            "PublishFrameReceived",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(publishMethod);
+
+        publishMethod.Invoke(player, [handlers, new MediaVideoFrame(
+            new byte[16], 2, 2, 8, MediaPixelFormat.Bgra32, 1, DateTimeOffset.UtcNow)]);
+        Assert.Equal(1, delivered);
+
+        var reportErrorMethod = typeof(WebRtcMediaPlayer).GetMethod(
+            "ReportError",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(reportErrorMethod);
+        reportErrorMethod.Invoke(player, [new MediaPlaybackError("TestErr", "Synthetic failure", true)]);
+
+        Assert.Equal("Synthetic failure", player.Diagnostics.LastError);
     }
 
     private sealed class TrackingWebRtcAudioOutput : IWebRtcAudioOutput

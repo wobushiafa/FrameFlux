@@ -1,8 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Data;
 using Avalonia.Media;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
 using FrameFlux.Presentation;
 
 namespace FrameFlux.Avalonia;
@@ -30,16 +30,48 @@ public sealed class MediaView : Control, IAsyncDisposable
         AvaloniaProperty.Register<MediaView, bool>(nameof(KeepPlaybackAlive));
 
     public static readonly StyledProperty<double> VolumeProperty =
-        AvaloniaProperty.Register<MediaView, double>(nameof(Volume), 1d);
+        AvaloniaProperty.Register<MediaView, double>(
+            nameof(Volume),
+            1d,
+            defaultBindingMode: BindingMode.TwoWay,
+            coerce: static (_, value) => double.IsFinite(value) ? Math.Clamp(value, 0d, 1d) : 0d);
 
     public static readonly StyledProperty<bool> IsMutedProperty =
-        AvaloniaProperty.Register<MediaView, bool>(nameof(IsMuted));
+        AvaloniaProperty.Register<MediaView, bool>(
+            nameof(IsMuted),
+            defaultBindingMode: BindingMode.TwoWay);
+
+    public static readonly StyledProperty<double> PlaybackRateProperty =
+        AvaloniaProperty.Register<MediaView, double>(
+            nameof(PlaybackRate),
+            1d,
+            defaultBindingMode: BindingMode.TwoWay,
+            validate: static value => double.IsFinite(value) && value is >= 0.25d and <= 4d);
 
     public static readonly StyledProperty<Stretch> StretchProperty =
         AvaloniaProperty.Register<MediaView, Stretch>(nameof(Stretch), Stretch.Uniform);
 
+    public static readonly StyledProperty<IBrush?> BackgroundProperty =
+        AvaloniaProperty.Register<MediaView, IBrush?>(nameof(Background));
+
     public static readonly StyledProperty<Control?> OverlayProperty =
         AvaloniaProperty.Register<MediaView, Control?>(nameof(Overlay));
+
+    public static readonly DirectProperty<MediaView, TimeSpan> PositionProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, TimeSpan>(nameof(Position), view => view.Position);
+
+    public static readonly DirectProperty<MediaView, TimeSpan?> DurationProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, TimeSpan?>(nameof(Duration), view => view.Duration);
+
+    public static readonly DirectProperty<MediaView, MediaCapabilities> CapabilitiesProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, MediaCapabilities>(
+            nameof(Capabilities),
+            view => view.Capabilities);
+
+    public static readonly DirectProperty<MediaView, MediaDiagnostics> DiagnosticsProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, MediaDiagnostics>(
+            nameof(Diagnostics),
+            view => view.Diagnostics);
 
     public static readonly DirectProperty<MediaView, MediaPlaybackState> StateProperty =
         AvaloniaProperty.RegisterDirect<MediaView, MediaPlaybackState>(nameof(State), view => view.State);
@@ -70,11 +102,15 @@ public sealed class MediaView : Control, IAsyncDisposable
     private readonly MediaPlaybackController _playback = new();
     private readonly DispatcherTimer _diagnosticsTimer = new()
     {
-        Interval = TimeSpan.FromMilliseconds(500)
+        Interval = TimeSpan.FromMilliseconds(200)
     };
     private readonly MediaPresentationCoordinator _presentation;
     private EventHandler<MediaVideoFrame>? _frameReceived;
     private CancellationTokenSource? _restartCancellation;
+    private TimeSpan _position;
+    private TimeSpan? _duration;
+    private MediaCapabilities _capabilities = MediaCapabilities.None;
+    private MediaDiagnostics _diagnostics = MediaDiagnostics.Empty;
     private MediaPlaybackState _state = MediaPlaybackState.Idle;
     private MediaPlaybackError? _lastError;
     private bool _isHardwareVideoDecodingActive;
@@ -82,18 +118,19 @@ public sealed class MediaView : Control, IAsyncDisposable
     private MediaVideoPresentationMode? _effectivePresentationMode;
     private string _presentationDiagnostics = MediaPresentationPolicy.DefaultDiagnostics;
     private bool _hasOverlay;
+    private bool _syncingPlaybackRate;
     private bool _attached;
     private bool _disposed;
 
     public MediaView()
     {
-        _diagnosticsTimer.Tick += (_, _) => RefreshDiagnostics();
+        _diagnosticsTimer.Tick += (_, _) => RefreshPlaybackSnapshot();
         _presentation = new MediaPresentationCoordinator(
             this,
             mode => EffectivePresentationMode = mode,
             diagnostics => PresentationDiagnostics = diagnostics,
             OnPresentationFailed,
-            RefreshDiagnostics,
+            RefreshPlaybackSnapshot,
             OnNativeOverlayUnavailable);
         _playback.StateChanged += OnPlayerStateChanged;
         _playback.Error += OnPlayerError;
@@ -141,7 +178,7 @@ public sealed class MediaView : Control, IAsyncDisposable
     public double Volume
     {
         get => GetValue(VolumeProperty);
-        set => SetValue(VolumeProperty, Math.Clamp(value, 0d, 1d));
+        set => SetValue(VolumeProperty, double.IsFinite(value) ? Math.Clamp(value, 0d, 1d) : 0d);
     }
 
     public bool IsMuted
@@ -150,10 +187,33 @@ public sealed class MediaView : Control, IAsyncDisposable
         set => SetValue(IsMutedProperty, value);
     }
 
+    public double PlaybackRate
+    {
+        get => GetValue(PlaybackRateProperty);
+        set
+        {
+            if (!double.IsFinite(value) || value is < 0.25d or > 4d)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "Playback rate must be between 0.25 and 4.0.");
+            }
+
+            SetValue(PlaybackRateProperty, value);
+        }
+    }
+
     public Stretch Stretch
     {
         get => GetValue(StretchProperty);
         set => SetValue(StretchProperty, value);
+    }
+
+    public IBrush? Background
+    {
+        get => GetValue(BackgroundProperty);
+        set => SetValue(BackgroundProperty, value);
     }
 
     public Control? Overlay
@@ -162,16 +222,28 @@ public sealed class MediaView : Control, IAsyncDisposable
         set => SetValue(OverlayProperty, value);
     }
 
-    public TimeSpan Position => _playback.Position;
-
-    public TimeSpan? Duration => _playback.Duration;
-
-    public MediaCapabilities Capabilities => _playback.Capabilities;
-
-    public double PlaybackRate
+    public TimeSpan Position
     {
-        get => _playback.PlaybackRate;
-        set => _playback.PlaybackRate = value;
+        get => _position;
+        private set => SetAndRaise(PositionProperty, ref _position, value);
+    }
+
+    public TimeSpan? Duration
+    {
+        get => _duration;
+        private set => SetAndRaise(DurationProperty, ref _duration, value);
+    }
+
+    public MediaCapabilities Capabilities
+    {
+        get => _capabilities;
+        private set => SetAndRaise(CapabilitiesProperty, ref _capabilities, value);
+    }
+
+    public MediaDiagnostics Diagnostics
+    {
+        get => _diagnostics;
+        private set => SetAndRaise(DiagnosticsProperty, ref _diagnostics, value);
     }
 
     public MediaPlaybackState State
@@ -251,33 +323,15 @@ public sealed class MediaView : Control, IAsyncDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         ThrowIfDisposed();
-        if (State == MediaPlaybackState.Paused)
-        {
-            await _playback.ResumeAsync(cancellationToken);
-            return;
-        }
-        _presentation.Reset();
-        var options = OpenOptions;
-        var output = _presentation.Configure(
-            options,
-            PresentationMode,
-            Stretch);
-        _playback.Volume = Volume;
-        _playback.IsMuted = IsMuted;
-        await _playback.StartAsync(
-            PlayerFactory,
-            Source,
-            options,
-            output,
-            cancellationToken);
+        CancelPendingRestart();
+        await StartCoreAsync(cancellationToken);
     }
 
     public async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
         Dispatcher.UIThread.VerifyAccess();
-        await _playback.StopAsync(cancellationToken);
-        await _presentation.ReleaseResourcesAsync();
-        _presentation.ClearSoftwareFallback();
+        CancelPendingRestart();
+        await StopCoreAsync(cancellationToken);
     }
 
     public ValueTask PauseAsync(CancellationToken cancellationToken = default) =>
@@ -286,8 +340,14 @@ public sealed class MediaView : Control, IAsyncDisposable
     public ValueTask ResumeAsync(CancellationToken cancellationToken = default) =>
         _playback.ResumeAsync(cancellationToken);
 
-    public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) =>
-        _playback.SeekAsync(position, cancellationToken);
+    public async ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default)
+    {
+        await _playback.SeekAsync(position, cancellationToken);
+        if (!_disposed && Dispatcher.UIThread.CheckAccess())
+        {
+            RefreshPlaybackSnapshot();
+        }
+    }
 
     public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         _playback.CaptureSnapshotAsync(cancellationToken);
@@ -297,7 +357,7 @@ public sealed class MediaView : Control, IAsyncDisposable
         base.OnAttachedToVisualTree(e);
         _attached = true;
         _presentation.OnAttachedToVisualTree();
-        if (AutoPlay && Source is not null)
+        if (AutoPlay && Source is not null && PlayerFactory is not null)
         {
             _ = StartSafelyAsync();
         }
@@ -343,9 +403,20 @@ public sealed class MediaView : Control, IAsyncDisposable
         {
             _playback.IsMuted = IsMuted;
         }
+        else if (change.Property == PlaybackRateProperty)
+        {
+            if (!_syncingPlaybackRate)
+            {
+                _playback.PlaybackRate = PlaybackRate;
+            }
+        }
         else if (change.Property == StretchProperty)
         {
             _presentation.SetStretch(Stretch);
+        }
+        else if (change.Property == BackgroundProperty)
+        {
+            _presentation.Surface.Background = Background;
         }
         else if (change.Property == OverlayProperty)
         {
@@ -366,15 +437,22 @@ public sealed class MediaView : Control, IAsyncDisposable
         }
         else if (change.Property == AutoPlayProperty)
         {
-            if (_attached && AutoPlay && Source is not null)
+            if (_attached && AutoPlay && Source is not null && PlayerFactory is not null)
             {
                 _ = StartSafelyAsync();
             }
         }
         else if (change.Property == SourceProperty ||
                  change.Property == OpenOptionsProperty ||
-                 change.Property == PresentationModeProperty)
+                 change.Property == PresentationModeProperty ||
+                 change.Property == PlayerFactoryProperty)
         {
+            if (change.Property == OpenOptionsProperty &&
+                Equals(change.OldValue, change.NewValue))
+            {
+                return;
+            }
+
             _presentation.ClearSoftwareFallback();
             if (_attached && (AutoPlay || _playback.HasPlayer))
             {
@@ -393,7 +471,7 @@ public sealed class MediaView : Control, IAsyncDisposable
 
         _disposed = true;
         _diagnosticsTimer.Stop();
-        Interlocked.Exchange(ref _restartCancellation, null)?.Cancel();
+        CancelPendingRestart();
         _playback.StateChanged -= OnPlayerStateChanged;
         _playback.Error -= OnPlayerError;
         if (_frameReceived is not null)
@@ -412,6 +490,44 @@ public sealed class MediaView : Control, IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
+    private async ValueTask StartCoreAsync(CancellationToken cancellationToken)
+    {
+        if (State == MediaPlaybackState.Paused)
+        {
+            await _playback.ResumeAsync(cancellationToken);
+            RefreshPlaybackSnapshot();
+            return;
+        }
+
+        _presentation.Reset();
+        var options = OpenOptions;
+        var output = _presentation.Configure(
+            options,
+            PresentationMode,
+            Stretch);
+        _playback.Volume = Volume;
+        _playback.IsMuted = IsMuted;
+        _playback.PlaybackRate = PlaybackRate;
+        await _playback.StartAsync(
+            PlayerFactory,
+            Source,
+            options,
+            output,
+            cancellationToken);
+        RefreshPlaybackSnapshot();
+    }
+
+    private async ValueTask StopCoreAsync(CancellationToken cancellationToken)
+    {
+        await _playback.StopAsync(cancellationToken);
+        await _presentation.ReleaseResourcesAsync();
+        _presentation.ClearSoftwareFallback();
+        RefreshPlaybackSnapshot();
+    }
+
+    private void CancelPendingRestart() =>
+        Interlocked.Exchange(ref _restartCancellation, null)?.Cancel();
+
     private void OnPlayerStateChanged(object? sender, MediaPlaybackStateChangedEventArgs args) =>
         Dispatcher.UIThread.Post(
             () =>
@@ -421,8 +537,8 @@ public sealed class MediaView : Control, IAsyncDisposable
                     return;
                 }
                 SetState(args.NewState);
-                RefreshDiagnostics();
-                if (args.NewState is MediaPlaybackState.Playing or MediaPlaybackState.Paused)
+                RefreshPlaybackSnapshot();
+                if (args.NewState is MediaPlaybackState.Playing or MediaPlaybackState.Paused or MediaPlaybackState.Buffering)
                 {
                     _diagnosticsTimer.Start();
                 }
@@ -433,11 +549,28 @@ public sealed class MediaView : Control, IAsyncDisposable
             },
             DispatcherPriority.Normal);
 
-    private void RefreshDiagnostics()
+    private void RefreshPlaybackSnapshot()
     {
         var diagnostics = _playback.RefreshDiagnostics();
+        Diagnostics = diagnostics;
         IsHardwareVideoDecodingActive = diagnostics.IsHardwareVideoDecodingActive;
         VideoDecoderDiagnostics = diagnostics.VideoDecoderDiagnostics;
+        Position = _playback.Position;
+        Duration = _playback.Duration;
+        Capabilities = _playback.Capabilities;
+        var effectiveRate = _playback.PlaybackRate;
+        if (Math.Abs(PlaybackRate - effectiveRate) > 0.0001d)
+        {
+            _syncingPlaybackRate = true;
+            try
+            {
+                SetCurrentValue(PlaybackRateProperty, effectiveRate);
+            }
+            finally
+            {
+                _syncingPlaybackRate = false;
+            }
+        }
     }
 
     private void OnPlayerError(object? sender, MediaPlaybackErrorEventArgs args) =>
@@ -468,14 +601,27 @@ public sealed class MediaView : Control, IAsyncDisposable
 
     private void OnPresentationFailed(MediaPresentationFailure failure)
     {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(
+                () => OnPresentationFailed(failure),
+                DispatcherPriority.Normal);
+            return;
+        }
+
+        var code = failure.FailedMode == MediaVideoPresentationMode.NativeSurface
+            ? "NativeSurfaceFailed"
+            : "GpuCompositionFailed";
         ReportError(new MediaPlaybackError(
-            "GpuCompositionFailed",
+            code,
             failure.Exception.Message,
             IsRecoverable: true,
             failure.Exception));
         if (failure.RequiresSoftwareFallback)
         {
-            _ = RestartForPresentationFallbackAsync();
+            Dispatcher.UIThread.Post(
+                () => _ = RestartForPresentationFallbackAsync(),
+                DispatcherPriority.Normal);
         }
     }
 
@@ -517,7 +663,9 @@ public sealed class MediaView : Control, IAsyncDisposable
         var request = new CancellationTokenSource();
         var previous = Interlocked.Exchange(ref _restartCancellation, request);
         previous?.Cancel();
-        _ = RestartSafelyAsync(request, request.Token);
+        Dispatcher.UIThread.Post(
+            () => _ = RestartSafelyAsync(request, request.Token),
+            DispatcherPriority.Normal);
     }
 
     private async Task RestartSafelyAsync(
@@ -526,13 +674,12 @@ public sealed class MediaView : Control, IAsyncDisposable
     {
         try
         {
-            await Task.Yield();
             cancellationToken.ThrowIfCancellationRequested();
-            await StopAsync(cancellationToken);
+            await StopCoreAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if ((_attached || KeepPlaybackAlive) && Source is not null)
+            if ((_attached || KeepPlaybackAlive) && Source is not null && PlayerFactory is not null)
             {
-                await StartAsync(cancellationToken);
+                await StartCoreAsync(cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -555,9 +702,9 @@ public sealed class MediaView : Control, IAsyncDisposable
         {
             await _playback.StopAsync();
             await _presentation.ReleaseResourcesAsync();
-            if (_attached && Source is not null)
+            if (_attached && Source is not null && PlayerFactory is not null)
             {
-                await StartAsync();
+                await StartCoreAsync(CancellationToken.None);
             }
         }
         catch (Exception exception)
@@ -572,7 +719,7 @@ public sealed class MediaView : Control, IAsyncDisposable
 
     private async Task StartSafelyAsync()
     {
-        if (_disposed || !_attached || Source is null)
+        if (_disposed || !_attached || Source is null || PlayerFactory is null)
         {
             return;
         }
@@ -619,5 +766,4 @@ public sealed class MediaView : Control, IAsyncDisposable
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
-
 }

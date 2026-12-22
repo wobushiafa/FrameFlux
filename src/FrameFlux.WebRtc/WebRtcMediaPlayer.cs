@@ -31,6 +31,9 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
     private IMediaVideoOutput? _videoOutput;
     private EventHandler<MediaVideoFrame>? _frameReceived;
     private MediaSnapshot? _latestSnapshot;
+    private TaskCompletionSource<MediaSnapshot?>? _pendingSnapshotTcs;
+    private string? _lastError;
+    private double _decodeMilliseconds;
 
     private readonly Stopwatch _playbackStopwatch = new();
     private double _volume = 1d;
@@ -98,6 +101,11 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
             onRawImage: OnVideoSinkRawImage,
             onSample: OnVideoSinkSample,
             onFrame: OnVideoFrameReceived);
+
+        if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
+        {
+            ffmpegDecoder.OneShotSnapshotCaptured += OnDecoderOneShotSnapshot;
+        }
     }
 
     public MediaSource? Source
@@ -156,13 +164,16 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
 #else
                 var modeDesc = hwActive ? "D3D11VA (GPU)" : "FFmpeg CPU (SIMD)";
 #endif
+                var sharingNote = _options.SessionSharing == MediaSessionSharingMode.Shared
+                    ? ", Sharing: Dedicated (WebRTC sessions are not pooled)"
+                    : string.Empty;
                 return new MediaDiagnostics(
                     IsHardwareVideoDecodingActive: hwActive,
-                    VideoDecoderDiagnostics: $"WebRTC [{modeDesc}, Policy: {_decoder.DecodingPolicy}] (PC: {pcState}, ICE: {iceState})",
+                    VideoDecoderDiagnostics: $"WebRTC [{modeDesc}, Policy: {_decoder.DecodingPolicy}{sharingNote}] (PC: {pcState}, ICE: {iceState})",
                     ReadMilliseconds: 0,
-                    DecodeMilliseconds: 0,
+                    DecodeMilliseconds: _decodeMilliseconds,
                     PerformanceSampleCount: (int)Volatile.Read(ref _frameSequence),
-                    LastError: null)
+                    LastError: _lastError)
                 {
                     Audio = _audioOutput is IMediaAudioOutput audioOutput
                         ? audioOutput.Diagnostics
@@ -225,10 +236,18 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         }
         set
         {
-            var clamped = Math.Clamp(value, 0d, 1d);
+            if (value is < 0d or > 1d || double.IsNaN(value))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "Volume must be between 0.0 and 1.0.");
+            }
+
             lock (_sync)
             {
-                _volume = clamped;
+                RuntimeCompat.NotDisposed(_disposed, this);
+                _volume = value;
                 _audioOutput.SetVolume(_volume, _isMuted);
             }
         }
@@ -355,8 +374,16 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
             {
                 _source = source;
                 _options = options ?? new MediaOpenOptions();
+                _lastError = null;
+                _decodeMilliseconds = 0d;
                 _decoder.DecodingPolicy = _options.Video.DecodingPolicy;
                 UpdateDecoderOutputPreferences();
+            }
+
+            if (_options.SessionSharing == MediaSessionSharingMode.Shared)
+            {
+                Trace.TraceWarning(
+                    "WebRtcMediaPlayer does not pool shared peer connections; continuing with a dedicated WebRTC session.");
             }
 
             if (_options.Video.DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired &&
@@ -618,11 +645,42 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
         throw new NotSupportedException("WebRTC live streams do not support seeking.");
     }
 
-    public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        Task<MediaSnapshot?>? waitTask = null;
         lock (_sync)
         {
-            return RuntimeCompat.Result(_latestSnapshot);
+            if (_latestSnapshot is { } cached)
+            {
+                return cached with { Data = cached.Data.ToArray() };
+            }
+
+            if (_disposed || _state != MediaPlaybackState.Playing)
+            {
+                return null;
+            }
+
+            _pendingSnapshotTcs ??= new TaskCompletionSource<MediaSnapshot?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            waitTask = _pendingSnapshotTcs.Task;
+        }
+
+        if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
+        {
+            ffmpegDecoder.RequestSingleSnapshot();
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            var captured = await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            return captured is null ? null : captured with { Data = captured.Data.ToArray() };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
         }
     }
 
@@ -642,6 +700,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
             }
 
             _disposed = true;
+            if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
+            {
+                ffmpegDecoder.OneShotSnapshotCaptured -= OnDecoderOneShotSnapshot;
+            }
             await StopInternalAsync(CancellationToken.None).ConfigureAwait(false);
             _audioOutput.Dispose();
             _decoder.Dispose();
@@ -674,28 +736,40 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
 
         var seq = Interlocked.Increment(ref _frameSequence);
         var now = DateTimeOffset.UtcNow;
+        var keepLatestFrame = _options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame;
+        var snapshotRequested = Volatile.Read(ref _pendingSnapshotTcs) is not null;
 
         // Create snapshot or MediaVideoFrame if needed
-        if (frameReceived is not null || _options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame)
+        if (frameReceived is not null || keepLatestFrame || snapshotRequested)
         {
             if (frameLease.TryGetCpuBuffer(out var cpuBuf) &&
                 TryCopyCpuFrameBytes(frameLease, cpuBuf, out var data, out var snapshotStride))
             {
-                if (_options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame)
+                if (keepLatestFrame || snapshotRequested)
                 {
+                    var snapshot = new MediaSnapshot(
+                        data,
+                        frameLease.Width,
+                        frameLease.Height,
+                        snapshotStride,
+                        frameLease.PixelFormat,
+                        now);
+                    TaskCompletionSource<MediaSnapshot?>? pendingTcs;
                     lock (_sync)
                     {
-                        _latestSnapshot = new MediaSnapshot(
-                            data,
-                            frameLease.Width,
-                            frameLease.Height,
-                            snapshotStride,
-                            frameLease.PixelFormat,
-                            now);
+                        if (keepLatestFrame)
+                        {
+                            _latestSnapshot = snapshot;
+                        }
+
+                        pendingTcs = _pendingSnapshotTcs;
+                        _pendingSnapshotTcs = null;
                     }
+
+                    pendingTcs?.TrySetResult(snapshot);
                 }
 
-                frameReceived?.Invoke(this, new MediaVideoFrame(
+                PublishFrameReceived(frameReceived, new MediaVideoFrame(
                     data,
                     frameLease.Width,
                     frameLease.Height,
@@ -1004,11 +1078,22 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
 
         try
         {
-            if (_decoder.CanDecode(format) &&
-                _decoder.TryDecode(payload, format, _framePool, out var decodedFrame) &&
-                decodedFrame is not null)
+            if (_decoder.CanDecode(format))
             {
-                DeliverFrame(decodedFrame);
+                var decodeStart = Stopwatch.GetTimestamp();
+                var decoded = _decoder.TryDecode(payload, format, _framePool, out var decodedFrame);
+                if (decoded && decodedFrame is not null)
+                {
+                    var elapsedMs = RuntimeCompat.Elapsed(decodeStart).TotalMilliseconds;
+                    lock (_sync)
+                    {
+                        _decodeMilliseconds = _decodeMilliseconds <= 0d
+                            ? elapsedMs
+                            : (_decodeMilliseconds * 0.8d) + (elapsedMs * 0.2d);
+                    }
+
+                    DeliverFrame(decodedFrame);
+                }
             }
         }
         catch (WebRtcDecoderInputDroppedException)
@@ -1391,6 +1476,9 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
             _lastVideoSsrc = 0;
             sessionUri = _sessionResourceUri;
             _sessionResourceUri = null;
+            _latestSnapshot = null;
+            _pendingSnapshotTcs?.TrySetResult(null);
+            _pendingSnapshotTcs = null;
         }
 
         try
@@ -1458,7 +1546,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 var audioSamplesReceived = AudioSamplesReceived;
                 if (audioSamplesReceived is not null)
                 {
-                    audioSamplesReceived.Invoke(this, pcmSpan.ToArray());
+                    PublishAudioSamples(audioSamplesReceived, pcmSpan.ToArray());
                 }
 
                 remaining = remaining[chunk..];
@@ -1481,10 +1569,70 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
                 var audioSamplesReceived = AudioSamplesReceived;
                 if (audioSamplesReceived is not null)
                 {
-                    audioSamplesReceived.Invoke(this, pcmSpan.ToArray());
+                    PublishAudioSamples(audioSamplesReceived, pcmSpan.ToArray());
                 }
 
                 remaining = remaining[chunk..];
+            }
+        }
+    }
+
+    private void OnDecoderOneShotSnapshot(MediaSnapshot snapshot)
+    {
+        TaskCompletionSource<MediaSnapshot?>? pendingTcs;
+        lock (_sync)
+        {
+            if (_options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame)
+            {
+                _latestSnapshot = snapshot;
+            }
+
+            pendingTcs = _pendingSnapshotTcs;
+            _pendingSnapshotTcs = null;
+        }
+
+        pendingTcs?.TrySetResult(snapshot);
+    }
+
+    private void PublishFrameReceived(
+        EventHandler<MediaVideoFrame>? handlers,
+        MediaVideoFrame frame)
+    {
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (EventHandler<MediaVideoFrame> subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                subscriber(this, frame);
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceWarning(
+                    "WebRtcMediaPlayer FrameReceived subscriber failed: {0}",
+                    exception);
+            }
+        }
+    }
+
+    private void PublishAudioSamples(
+        EventHandler<ReadOnlyMemory<short>> handlers,
+        ReadOnlyMemory<short> samples)
+    {
+        foreach (EventHandler<ReadOnlyMemory<short>> subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                subscriber(this, samples);
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceWarning(
+                    "WebRtcMediaPlayer AudioSamplesReceived subscriber failed: {0}",
+                    exception);
             }
         }
     }
@@ -1503,17 +1651,60 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer
             _state = newState;
         }
 
-        StateChanged?.Invoke(this, new MediaPlaybackStateChangedEventArgs(oldState, newState));
+        var handlers = StateChanged;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        var args = new MediaPlaybackStateChangedEventArgs(oldState, newState);
+        foreach (EventHandler<MediaPlaybackStateChangedEventArgs> subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceWarning(
+                    "WebRtcMediaPlayer StateChanged subscriber failed: {0}",
+                    exception);
+            }
+        }
     }
 
     private void ReportError(MediaPlaybackError error)
     {
+        lock (_sync)
+        {
+            _lastError = error.Message;
+        }
+
         if (!error.IsRecoverable)
         {
             SetState(MediaPlaybackState.Faulted);
         }
 
-        Error?.Invoke(this, new MediaPlaybackErrorEventArgs(error));
+        var handlers = Error;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        var args = new MediaPlaybackErrorEventArgs(error);
+        foreach (EventHandler<MediaPlaybackErrorEventArgs> subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceWarning(
+                    "WebRtcMediaPlayer Error subscriber failed: {0}",
+                    exception);
+            }
+        }
     }
 }
 

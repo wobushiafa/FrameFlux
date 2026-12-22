@@ -169,6 +169,10 @@ class FrameFlux.MediaPlaybackStateChangedEventArgs : System.EventArgs
   constructor MediaPlaybackStateChangedEventArgs(FrameFlux.MediaPlaybackState oldState, FrameFlux.MediaPlaybackState newState)
   property FrameFlux.MediaPlaybackState NewState { get; }
   property FrameFlux.MediaPlaybackState OldState { get; }
+class FrameFlux.MediaPlayerRoute : System.IEquatable<FrameFlux.MediaPlayerRoute>
+  constructor MediaPlayerRoute(System.Func<FrameFlux.MediaSource, System.Boolean> Predicate, FrameFlux.IMediaPlayerFactory Factory)
+  property FrameFlux.IMediaPlayerFactory Factory { get; init; }
+  property System.Func<FrameFlux.MediaSource, System.Boolean> Predicate { get; init; }
 class FrameFlux.MediaReconnectDiagnostics : System.IEquatable<FrameFlux.MediaReconnectDiagnostics>
   constructor MediaReconnectDiagnostics(System.Int32 ConsecutiveFailures, System.Int32 TotalAttempts, System.Int32 RecoveryCount, System.TimeSpan NextDelay)
   property System.Int32 ConsecutiveFailures { get; init; }
@@ -248,6 +252,9 @@ enum FrameFlux.MediaVideoPresentationMode : System.Int32
   SoftwareBitmap = 1
   NativeSurface = 2
   GpuComposition = 3
+class FrameFlux.RoutingMediaPlayerFactory : FrameFlux.IMediaPlayerFactory
+  constructor RoutingMediaPlayerFactory(FrameFlux.IMediaPlayerFactory fallbackFactory, params FrameFlux.MediaPlayerRoute[] routes)
+  method FrameFlux.IMediaPlayer Create()
 [FrameFlux.FFmpeg]
 class FrameFlux.FFmpeg.FFmpegHelper
   method System.Void RegisterFFmpeg(System.String libraryPath = "")

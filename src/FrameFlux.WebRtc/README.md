@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- 实现统一的 `IMediaPlayer` 与 `IMediaPlayerFactory` 契约，可无缝接入 WPF / Avalonia `MediaView`（或通过 `RoutingMediaPlayerFactory` 与其他引擎混用）。
+- 实现统一的 `IMediaPlayer` 与 `IMediaPlayerFactory` 契约，提供 `WebRtcSource.IsWebRtcSource` 源识别辅助方法，可无缝接入 WPF / Avalonia `MediaView`（或通过 `RoutingMediaPlayerFactory` 与其他引擎混用），并在硬件纹理输出路径下支持按需单帧快照。
 - 支持 WHEP（`http(s)://.../whep`）、WHIP、`webrtc://`、go2rtc WebSocket 信令、Direct SDP 与 JSON 端点配置。
 - go2rtc WebSocket 信令在桌面端与 Android 上均同时支持 UDP 与被动 ICE TCP 候选（基于 RFC 4571 封装，保留完整的 ICE 认证、DTLS 与 SRTP 加密）。
 - 视频解码运行在有界后台工作队列中，慢解码不会阻塞网络接收；遇到丢包或解码输入丢弃时通过 RTCP NACK / PLI 触发新关键帧恢复，避免花屏。

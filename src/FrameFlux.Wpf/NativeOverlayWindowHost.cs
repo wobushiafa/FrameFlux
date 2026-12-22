@@ -131,6 +131,14 @@ internal sealed class NativeOverlayWindowHost : IDisposable
         SyncOverlayWindow();
     }
 
+    internal void RemoveOverlay(UIElement overlay)
+    {
+        if (_overlayContainer is not null)
+        {
+            _overlayContainer.Children.Remove(overlay);
+        }
+    }
+
     internal void Deactivate(Action<UIElement> restoreChild)
     {
         _isActive = false;

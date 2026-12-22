@@ -324,8 +324,6 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
 
             lock (_sync)
             {
-                var usesGpuFrames =
-                    _videoOutput?.PreferredFrameStorage == MediaFrameStorageKind.D3D11Texture;
                 _source = source;
                 _options = resolvedOptions;
                 if (!isSeekable)
@@ -338,8 +336,7 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
                     CanSeek: isSeekable,
                     CanChangePlaybackRate: isSeekable,
                     CanCaptureSnapshots:
-                        resolvedOptions.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame &&
-                        !usesGpuFrames);
+                        resolvedOptions.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame);
                 _diagnostics = MediaDiagnostics.Empty;
                 _position = TimeSpan.Zero;
                 _duration = null;
@@ -412,16 +409,7 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
 
             await StopSessionCoreAsync().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            // Avoid forcing per-frame GPU->CPU readback + LOH copies when snapshots are disabled on GPU output.
-            var sessionOptions =
-                !_capabilities.CanCaptureSnapshots &&
-                options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame
-                    ? options with
-                    {
-                        Video = options.Video with { SnapshotPolicy = MediaSnapshotPolicy.Disabled }
-                    }
-                    : options;
-            var session = _sessionFactory.Create(source, sessionOptions, volume, muted, videoOutput);
+            var session = _sessionFactory.Create(source, options, volume, muted, videoOutput);
             session.PlaybackRate = playbackRate;
             session.StateChanged += OnSessionStateChanged;
             session.Error += OnSessionError;

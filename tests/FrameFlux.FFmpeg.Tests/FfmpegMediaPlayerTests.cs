@@ -293,7 +293,7 @@ public sealed class FfmpegMediaPlayerTests
     }
 
     [Fact]
-    public async Task GenericPlayer_DisablesCpuSnapshotsForGpuCompositionOutput()
+    public async Task GenericPlayer_SupportsOnDemandSnapshotsForGpuCompositionWithoutPerFrameReadback()
     {
         await using var player = new FfmpegMediaPlayer(new FakeMediaSessionFactory())
         {
@@ -310,7 +310,100 @@ public sealed class FfmpegMediaPlayerTests
                 }
             });
 
+        Assert.True(player.Capabilities.CanCaptureSnapshots);
+
+        await using var session = new FfmpegMediaSession(
+            MediaSource.Parse("rtsp://camera/live"),
+            new MediaOpenOptions
+            {
+                Video = new MediaVideoOptions
+                {
+                    SnapshotPolicy = MediaSnapshotPolicy.KeepLatestFrame
+                }
+            },
+            volume: 1d,
+            isMuted: false,
+            videoOutput: new FakeVideoOutput(MediaFrameStorageKind.D3D11Texture),
+            openOperationSemaphore: null,
+            logger: Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var createOptionsMethod = typeof(FfmpegMediaSession).GetMethod(
+            "CreateEngineOptions",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(createOptionsMethod);
+        var engineOptions = (FfmpegPlaybackOptions)createOptionsMethod.Invoke(session, null)!;
+        Assert.False(engineOptions.CreateSnapshotFrames);
+
+        await player.OpenAsync(
+            MediaSource.Parse("rtsp://camera/live"),
+            new MediaOpenOptions
+            {
+                Video = new MediaVideoOptions
+                {
+                    SnapshotPolicy = MediaSnapshotPolicy.Disabled
+                }
+            });
+
         Assert.False(player.Capabilities.CanCaptureSnapshots);
+    }
+
+    [Fact]
+    public async Task RoutingMediaPlayerFactory_PropagatesPlaybackRate_ValidatesVolume_AndIsolatesSubscribers()
+    {
+        var vodPlayer = new ConfigurableStubPlayer(canChangePlaybackRate: true);
+        var livePlayer = new ConfigurableStubPlayer(canChangePlaybackRate: false);
+        var router = new RoutingMediaPlayerFactory(
+            fallbackFactory: new DelegatePlayerFactory(() => vodPlayer),
+            new MediaPlayerRoute(
+                source => source.Uri.Scheme.Equals("rtsp", StringComparison.OrdinalIgnoreCase),
+                new DelegatePlayerFactory(() => livePlayer)));
+
+        await using var player = router.Create();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = 1.5d);
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = -0.1d);
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = double.NaN);
+
+        player.Volume = 0.6d;
+        player.IsMuted = true;
+        player.PlaybackRate = 1.75d;
+
+        var received = 0;
+        player.FrameReceived += (_, _) => throw new InvalidOperationException("bad subscriber");
+        player.FrameReceived += (_, _) => received++;
+
+        await player.OpenAsync(MediaSource.Parse("file:///c:/video.mp4"));
+        Assert.Equal(0.6d, vodPlayer.Volume);
+        Assert.True(vodPlayer.IsMuted);
+        Assert.Equal(1.75d, vodPlayer.PlaybackRate);
+
+        vodPlayer.EmitFrame();
+        Assert.Equal(1, received);
+
+        await player.OpenAsync(MediaSource.Parse("rtsp://camera/live"));
+        Assert.Equal(0.6d, livePlayer.Volume);
+        Assert.True(livePlayer.IsMuted);
+        Assert.Equal(1d, player.PlaybackRate);
+        Assert.Equal(1d, livePlayer.PlaybackRate);
+
+        livePlayer.EmitFrame();
+        Assert.Equal(2, received);
+    }
+
+    [Fact]
+    public async Task MediaPlaybackController_ResetsPlaybackRateWhenOpeningLiveSource()
+    {
+        var livePlayer = new ConfigurableStubPlayer(canChangePlaybackRate: false);
+        await using var controller = new FrameFlux.Presentation.MediaPlaybackController();
+        controller.PlaybackRate = 2d;
+
+        await controller.StartAsync(
+            new DelegatePlayerFactory(() => livePlayer),
+            MediaSource.Parse("rtsp://camera/live"),
+            new MediaOpenOptions(),
+            new FakeVideoOutput(MediaFrameStorageKind.CpuMemory));
+
+        Assert.Equal(1d, controller.PlaybackRate);
+        Assert.Equal(1d, livePlayer.PlaybackRate);
     }
 
     [Fact]
@@ -548,6 +641,102 @@ public sealed class FfmpegMediaPlayerTests
         {
             frame.Dispose();
             return true;
+        }
+    }
+
+    private sealed class DelegatePlayerFactory : IMediaPlayerFactory
+    {
+        private readonly Func<IMediaPlayer> _create;
+
+        internal DelegatePlayerFactory(Func<IMediaPlayer> create) => _create = create;
+
+        public IMediaPlayer Create() => _create();
+    }
+
+    private sealed class ConfigurableStubPlayer : IMediaPlayer
+    {
+        private double _playbackRate = 1d;
+
+        internal ConfigurableStubPlayer(bool canChangePlaybackRate)
+        {
+            Capabilities = new MediaCapabilities(
+                IsLive: !canChangePlaybackRate,
+                CanPause: canChangePlaybackRate,
+                CanSeek: canChangePlaybackRate,
+                CanChangePlaybackRate: canChangePlaybackRate,
+                CanCaptureSnapshots: true);
+        }
+
+        public MediaSource? Source { get; private set; }
+        public MediaOpenOptions Options { get; private set; } = new();
+        public MediaPlaybackState State { get; private set; } = MediaPlaybackState.Idle;
+        public MediaCapabilities Capabilities { get; }
+        public MediaDiagnostics Diagnostics => MediaDiagnostics.Empty;
+        public double Volume { get; set; } = 1d;
+        public bool IsMuted { get; set; }
+        public double PlaybackRate
+        {
+            get => _playbackRate;
+            set
+            {
+                if (!Capabilities.CanChangePlaybackRate && Math.Abs(value - 1d) > 0.0001d)
+                {
+                    throw new NotSupportedException("Playback rate changes are not supported.");
+                }
+
+                _playbackRate = value;
+            }
+        }
+        public IMediaVideoOutput? VideoOutput { get; set; }
+        public TimeSpan Position => TimeSpan.Zero;
+        public TimeSpan? Duration => null;
+        public event EventHandler<MediaPlaybackStateChangedEventArgs>? StateChanged;
+        public event EventHandler<MediaPlaybackErrorEventArgs>? Error
+        {
+            add { }
+            remove { }
+        }
+        public event EventHandler<MediaVideoFrame>? FrameReceived;
+
+        public ValueTask OpenAsync(MediaSource source, MediaOpenOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            Source = source;
+            Options = options ?? new MediaOpenOptions();
+            SetState(MediaPlaybackState.Ready);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask PlayAsync(CancellationToken cancellationToken = default)
+        {
+            SetState(MediaPlaybackState.Playing);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default)
+        {
+            SetState(MediaPlaybackState.Paused);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask StopAsync(CancellationToken cancellationToken = default)
+        {
+            SetState(MediaPlaybackState.Stopped);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult<MediaSnapshot?>(null);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        internal void EmitFrame() =>
+            FrameReceived?.Invoke(this, new MediaVideoFrame(
+                new byte[16], 2, 2, 8, MediaPixelFormat.Bgra32, 1, DateTimeOffset.UtcNow));
+
+        private void SetState(MediaPlaybackState next)
+        {
+            var prev = State;
+            State = next;
+            StateChanged?.Invoke(this, new MediaPlaybackStateChangedEventArgs(prev, next));
         }
     }
 }

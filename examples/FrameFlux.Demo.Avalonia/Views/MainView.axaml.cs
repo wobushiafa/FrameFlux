@@ -13,8 +13,12 @@ namespace FrameFlux.Demo.Avalonia.Views;
 public sealed partial class MainView : UserControl
 {
     private static readonly IMediaPlayerFactory FfmpegPlayerFactory = new FfmpegMediaPlayerFactory();
-    private static readonly IMediaPlayerFactory WebRtcPlayerFactory = new WebRtcMediaPlayerFactory();
-    private static readonly IMediaPlayerFactory CapturePlayerFactory = new CaptureMediaPlayerFactory();
+    private static readonly IMediaPlayerFactory WebRtcPlayerFactory = WebRtcMediaPlayerFactory.Instance;
+    private static readonly IMediaPlayerFactory CapturePlayerFactory = CaptureMediaPlayerFactory.Instance;
+    private static readonly IMediaPlayerFactory AutoRoutingPlayerFactory = new RoutingMediaPlayerFactory(
+        fallbackFactory: FfmpegPlayerFactory,
+        new MediaPlayerRoute(CaptureSource.IsCaptureSource, CapturePlayerFactory),
+        new MediaPlayerRoute(WebRtcSource.IsWebRtcSource, WebRtcPlayerFactory));
     private static readonly IBrush IdleBrush = new SolidColorBrush(Color.Parse("#6B7280"));
     private static readonly IBrush ActiveBrush = new SolidColorBrush(Color.Parse("#22C55E"));
     private static readonly IBrush AccentBrush = new SolidColorBrush(Color.Parse("#3B82F6"));
@@ -44,7 +48,7 @@ public sealed partial class MainView : UserControl
     {
         InitializeComponent();
         InitializePlaybackControls();
-        Player.PlayerFactory = FfmpegPlayerFactory;
+        Player.PlayerFactory = AutoRoutingPlayerFactory;
         BackendComboBox.ItemsSource = new[] { "Auto", "Media (FFmpeg)", "WebRTC", "USB Capture" };
         BackendComboBox.SelectedIndex = 0;
         Player.PropertyChanged += Player_OnPropertyChanged;
@@ -272,48 +276,8 @@ public sealed partial class MainView : UserControl
             1 => FfmpegPlayerFactory,
             2 => WebRtcPlayerFactory,
             3 => CapturePlayerFactory,
-            _ => CaptureSource.IsCaptureSource(source)
-                ? CapturePlayerFactory
-                : IsWebRtcSource(source) ? WebRtcPlayerFactory : FfmpegPlayerFactory
+            _ => AutoRoutingPlayerFactory
         };
-    }
-
-    private static readonly HashSet<string> ConventionalMediaExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts",
-        ".m3u8", ".mpd", ".m4v", ".wmv", ".mp3", ".aac",
-        ".wav", ".ogg", ".flac"
-    };
-
-    private static bool IsWebRtcSource(MediaSource source)
-    {
-        var uri = source.Uri;
-        if (uri.Scheme is "webrtc" or "ws" or "wss" or "data")
-        {
-            return true;
-        }
-
-        if (uri.Scheme is "http" or "https")
-        {
-            var path = uri.AbsolutePath;
-            if (path.EndsWith("/whep", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("/whip", StringComparison.OrdinalIgnoreCase) ||
-                path.Equals("/api/ws", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("/stream.html", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("/links.html", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (ConventionalMediaExtensions.Contains(Path.GetExtension(path)))
-            {
-                return false;
-            }
-
-            throw new InvalidOperationException("HTTP source type is unclear. Select Media (FFmpeg) or WebRTC in Player.");
-        }
-
-        return false;
     }
 
     private static async Task<string> CopyToTemporaryFileAsync(IStorageFile file)
@@ -415,6 +379,14 @@ public sealed partial class MainView : UserControl
 
     private void Player_OnPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
+        if (e.Property == MediaView.PositionProperty ||
+            e.Property == MediaView.DurationProperty ||
+            e.Property == MediaView.CapabilitiesProperty ||
+            e.Property == MediaView.StateProperty)
+        {
+            RefreshTimeline();
+        }
+
         if (e.Property == MediaView.IsHardwareVideoDecodingActiveProperty ||
             e.Property == MediaView.VideoDecoderDiagnosticsProperty ||
             e.Property == MediaView.EffectivePresentationModeProperty ||

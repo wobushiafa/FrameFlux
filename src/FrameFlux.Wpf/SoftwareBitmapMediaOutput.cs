@@ -18,6 +18,8 @@ internal sealed class SoftwareBitmapMediaOutput : FrameworkElement, IMediaVideoO
     internal SoftwareBitmapMediaOutput()
     {
         _renderPendingFrame = RenderPendingFrame;
+        ClipToBounds = true;
+        IsHitTestVisible = false;
     }
 
     public MediaFrameStorageKind PreferredFrameStorage => MediaFrameStorageKind.CpuMemory;

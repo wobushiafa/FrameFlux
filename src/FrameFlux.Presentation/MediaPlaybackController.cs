@@ -172,7 +172,17 @@ internal sealed class MediaPlaybackController : IAsyncDisposable
                 }
 
                 await player.OpenAsync(source, options, cancellationToken).ConfigureAwait(false);
-                player.PlaybackRate = _playbackRate;
+                if (_playbackRate != 1d)
+                {
+                    if (player.Capabilities.CanChangePlaybackRate)
+                    {
+                        player.PlaybackRate = _playbackRate;
+                    }
+                    else
+                    {
+                        _playbackRate = 1d;
+                    }
+                }
                 await player.PlayAsync(cancellationToken).ConfigureAwait(false);
             }
             catch

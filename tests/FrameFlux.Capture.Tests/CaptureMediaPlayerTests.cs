@@ -337,6 +337,28 @@ public sealed class CaptureMediaPlayerTests
     }
 
     [Fact]
+    public async Task FrameReceived_IsolatesThrowingSubscribers()
+    {
+        using var pool = new CaptureSessionPool();
+        FakeCaptureBackend? backend = null;
+        await using var player = new CaptureMediaPlayer(
+            new CapturePlayerOptions(),
+            pool,
+            bufferPool => backend = new FakeCaptureBackend(bufferPool),
+            (_, _, _, _) => null);
+
+        var received = 0;
+        player.FrameReceived += (_, _) => throw new InvalidOperationException("subscriber crash");
+        player.FrameReceived += (_, _) => received++;
+
+        await player.OpenAsync(CaptureSource.FromDeviceIndex(0));
+        await player.PlayAsync();
+
+        backend!.EmitFrame(32, 32, emitD3D11: false, emitCpu: true);
+        Assert.Equal(1, received);
+    }
+
+    [Fact]
     public async Task SharedSession_SeparatesSessionsWhenWinUsbBackendOrBandwidthOptionsDiffer()
     {
         using var pool = new CaptureSessionPool();

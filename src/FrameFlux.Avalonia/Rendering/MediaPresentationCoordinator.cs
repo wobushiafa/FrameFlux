@@ -401,18 +401,24 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
         object? sender,
         MediaPresentationFailure failure)
     {
-        if (failure.RequiresSoftwareFallback)
+        var failedNativeSurface = ReferenceEquals(sender, _nativeOutput);
+        var enrichedFailure = failure with
         {
-            var failedNativeSurface = ReferenceEquals(sender, _nativeOutput);
+            FailedMode = failedNativeSurface
+                ? MediaVideoPresentationMode.NativeSurface
+                : MediaVideoPresentationMode.GpuComposition
+        };
+        if (enrichedFailure.RequiresSoftwareFallback)
+        {
             _presentationFallbackMode = MediaPresentationFallbackPolicy.Resolve(
                 failedNativeSurface,
                 _gpuOutput is not null);
             _presentationFallbackReason = failedNativeSurface
-                ? $"Runtime NativeSurface failure: {failure.Exception.Message}"
-                : $"Runtime GpuComposition failure: {failure.Exception.Message}";
+                ? $"Runtime NativeSurface failure: {enrichedFailure.Exception.Message}"
+                : $"Runtime GpuComposition failure: {enrichedFailure.Exception.Message}";
         }
 
-        _presentationFailed(failure);
+        _presentationFailed(enrichedFailure);
     }
 
     private void UpdatePresentationState(

@@ -10,7 +10,7 @@
 - **Windows 原生后端（默认）**：Media Foundation（`IMFSourceReader`），自动优选格式（`NV12 > H264 > HEVC > MJPEG > YUY2`），支持 D3D11 GPU 纹理直出（`GpuComposition` / `NativeSurface`）、CPU `Bgra32` 回退（`SoftwareBitmap`）与配对 WASAPI 音频采集。
 - **Windows 可选用户态 WinUSB UVC 后端**：显式可选的 UVC 1.0/1.1/1.5 等时传输后端（`CaptureBackendPreference.WinUsbUvc`），供需要直接控制 USB UVC `AlternateSetting`、单微帧包大小或带宽上限的调用方使用。
 - **Linux 原生后端**：Video4Linux2（`ioctl` + `mmap` + `poll`），自动优选格式（`NV12 > MJPEG > YUY2 > YUV420P > BGRA32`），运行时探测 `libturbojpeg.so.0` SIMD 解码 MJPEG，支持 NV12 设备通过 `VIDIOC_EXPBUF` 零拷贝导出 DMA-BUF（适配 `FrameFlux.Avalonia.Linux`）、CPU SIMD `Bgra32` 回退，以及按 `sysfs` USB 拓扑 / `VID:PID` 配对的 ALSA（`libasound.so.2`）音频采集。
-- **同源共享、路由与热拔插恢复**：支持多视图共享同一物理采集会话（`MediaSessionSharingMode.Shared`）、USB 热拔插指数退避重连（`MediaReconnectOptions`），并提供通用多后端路由器 `RoutingMediaPlayerFactory`。
+- **同源共享、路由与热拔插恢复**：支持多视图共享同一物理采集会话（`MediaSessionSharingMode.Shared`）、USB 热拔插指数退避重连（`MediaReconnectOptions`），并可配合 `FrameFlux.Abstractions` 中的 `RoutingMediaPlayerFactory` 与其他播放引擎统一路由。
 
 ## `capture://` URI 参考
 

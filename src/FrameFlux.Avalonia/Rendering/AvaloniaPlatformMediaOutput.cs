@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Avalonia.Controls;
 using Avalonia.Media;
 using FrameFlux.Presentation;
@@ -23,49 +24,80 @@ internal interface IAvaloniaPlatformMediaOutput :
 
 internal static class AvaloniaPlatformMediaOutputRegistry
 {
-    private static Func<AvaloniaPlatformMediaOutputs>? _androidFactory;
-    private static Func<AvaloniaPlatformMediaOutputs>? _linuxFactory;
-    private static Func<AvaloniaPlatformMediaOutputs>? _windowsFactory;
+    internal const string AndroidPlatformKey = "Android";
+    internal const string LinuxPlatformKey = "Linux";
+    internal const string WindowsPlatformKey = "Windows";
+    internal const string MacOsPlatformKey = "macOS";
+    internal const string IosPlatformKey = "iOS";
+
+    private static readonly ConcurrentDictionary<string, Func<AvaloniaPlatformMediaOutputs>> Factories =
+        new(StringComparer.OrdinalIgnoreCase);
 
     internal static void RegisterAndroidFactory(
         Func<AvaloniaPlatformMediaOutputs> factory) =>
-        RegisterFactory(ref _androidFactory, factory, "Android");
+        RegisterFactory(AndroidPlatformKey, factory);
 
     internal static void RegisterLinuxFactory(
         Func<AvaloniaPlatformMediaOutputs> factory) =>
-        RegisterFactory(ref _linuxFactory, factory, "Linux");
+        RegisterFactory(LinuxPlatformKey, factory);
 
     internal static void RegisterWindowsFactory(
         Func<AvaloniaPlatformMediaOutputs> factory) =>
-        RegisterFactory(ref _windowsFactory, factory, "Windows");
+        RegisterFactory(WindowsPlatformKey, factory);
+
+    internal static void RegisterFactory(
+        string platformKey,
+        Func<AvaloniaPlatformMediaOutputs> factory,
+        bool replaceExisting = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(platformKey);
+        ArgumentNullException.ThrowIfNull(factory);
+        if (replaceExisting)
+        {
+            Factories[platformKey] = factory;
+            return;
+        }
+
+        var existing = Factories.GetOrAdd(platformKey, factory);
+        if (existing != factory)
+        {
+            throw new InvalidOperationException(
+                $"A FrameFlux Avalonia {platformKey} platform backend is already registered.");
+        }
+    }
+
+    internal static bool UnregisterFactory(string platformKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(platformKey);
+        return Factories.TryRemove(platformKey, out _);
+    }
+
+    internal static bool IsRegistered(string platformKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(platformKey);
+        return Factories.ContainsKey(platformKey);
+    }
+
+    internal static bool IsCurrentPlatformRegistered =>
+        GetCurrentPlatformKey() is { } key && Factories.ContainsKey(key);
+
+    internal static string? GetCurrentPlatformKey() =>
+        OperatingSystem.IsAndroid() ? AndroidPlatformKey :
+        OperatingSystem.IsWindows() ? WindowsPlatformKey :
+        OperatingSystem.IsLinux() ? LinuxPlatformKey :
+        OperatingSystem.IsMacOS() ? MacOsPlatformKey :
+        OperatingSystem.IsIOS() ? IosPlatformKey :
+        null;
 
     internal static AvaloniaPlatformMediaOutputs TryCreate()
     {
-        var factory = OperatingSystem.IsAndroid()
-            ? Volatile.Read(ref _androidFactory)
-            : OperatingSystem.IsWindows()
-            ? Volatile.Read(ref _windowsFactory)
-            : OperatingSystem.IsLinux()
-                ? Volatile.Read(ref _linuxFactory)
-                : null;
-        return factory?.Invoke() ?? default;
-    }
-
-    private static void RegisterFactory(
-        ref Func<AvaloniaPlatformMediaOutputs>? storage,
-        Func<AvaloniaPlatformMediaOutputs> factory,
-        string platformName)
-    {
-        ArgumentNullException.ThrowIfNull(factory);
-        var existing = Interlocked.CompareExchange(
-            ref storage,
-            factory,
-            null);
-        if (existing is not null && existing != factory)
+        var key = GetCurrentPlatformKey();
+        if (key is null || !Factories.TryGetValue(key, out var factory))
         {
-            throw new InvalidOperationException(
-                $"A FrameFlux Avalonia {platformName} platform backend is already registered.");
+            return default;
         }
+
+        return factory.Invoke();
     }
 }
 

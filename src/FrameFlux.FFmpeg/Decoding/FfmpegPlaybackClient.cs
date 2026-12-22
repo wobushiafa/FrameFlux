@@ -62,6 +62,8 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
 
     internal void SetFrameDeliveryEnabled(bool enabled) => _frameDispatcher.IsEnabled = enabled;
 
+    internal void RequestSingleSnapshot() => _frameDispatcher.RequestSingleSnapshot();
+
     internal void SetSharedFrameDeliveryRequirements(bool deliverNativeFrames, bool deliverCpuFrames)
     {
         _frameDispatcher.SetSharedDeliveryRequirements(deliverNativeFrames, deliverCpuFrames);

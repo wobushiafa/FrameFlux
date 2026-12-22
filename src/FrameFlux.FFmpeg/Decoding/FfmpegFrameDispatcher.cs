@@ -15,6 +15,7 @@ internal sealed class FfmpegFrameDispatcher
     private volatile bool _isEnabled = true;
     private volatile bool _deliverNativeFrames = true;
     private volatile bool _deliverCpuFrames;
+    private int _singleSnapshotRequested;
     private IntPtr _bgraBuffer;
     private int _bufferSize;
 
@@ -28,6 +29,9 @@ internal sealed class FfmpegFrameDispatcher
         get => _isEnabled;
         set => _isEnabled = value;
     }
+
+    internal void RequestSingleSnapshot() =>
+        Interlocked.Exchange(ref _singleSnapshotRequested, 1);
 
     internal void SetSharedDeliveryRequirements(bool deliverNativeFrames, bool deliverCpuFrames)
     {
@@ -161,7 +165,8 @@ internal sealed class FfmpegFrameDispatcher
         ref FfmpegMediaFrameLease? frameLease)
     {
         var convertStart = Stopwatch.GetTimestamp();
-        if ((options.CreateSnapshotFrames || _deliverCpuFrames) &&
+        var oneShotSnapshot = Interlocked.Exchange(ref _singleSnapshotRequested, 0) != 0;
+        if ((oneShotSnapshot || options.CreateSnapshotFrames || _deliverCpuFrames) &&
             snapshotFrameLeaseReceived is not null)
         {
             DispatchSnapshot(

@@ -49,4 +49,51 @@ public static class WebRtcSource
         RuntimeCompat.NotBlank(filePath, nameof(filePath));
         return MediaSource.FromFile(filePath);
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="source"/> targets a recognized WebRTC endpoint.
+    /// </summary>
+    public static bool IsWebRtcSource(MediaSource? source) =>
+        source is not null && IsWebRtcSource(source.Uri);
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="uri"/> targets a recognized WebRTC endpoint
+    /// (such as <c>webrtc://</c>, WebSocket go2rtc signaling, WHEP/WHIP HTTP endpoints, <c>data:</c> URIs,
+    /// or local <c>.sdp</c>/<c>.json</c> files).
+    /// </summary>
+    public static bool IsWebRtcSource(Uri? uri)
+    {
+        if (uri is null || !uri.IsAbsoluteUri)
+        {
+            return false;
+        }
+
+        if (uri.Scheme.Equals("webrtc", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("ws", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("wss", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("data", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (uri.IsFile)
+        {
+            var localPath = uri.LocalPath;
+            return localPath.EndsWith(".sdp", StringComparison.OrdinalIgnoreCase) ||
+                   localPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+        {
+            var path = uri.AbsolutePath;
+            return path.EndsWith("/whep", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith("/whip", StringComparison.OrdinalIgnoreCase) ||
+                   path.Equals("/api/ws", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith("/stream.html", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith("/links.html", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
 }

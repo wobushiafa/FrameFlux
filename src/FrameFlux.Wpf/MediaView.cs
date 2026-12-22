@@ -1,12 +1,41 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using FrameFlux.Presentation;
 
 namespace FrameFlux.Wpf;
 
-public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
+public sealed class MediaView : Grid, IAsyncDisposable
 {
+    private static readonly DependencyPropertyKey PositionPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(Position),
+            typeof(TimeSpan),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(TimeSpan.Zero));
+
+    private static readonly DependencyPropertyKey DurationPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(Duration),
+            typeof(TimeSpan?),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(null));
+
+    private static readonly DependencyPropertyKey CapabilitiesPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(Capabilities),
+            typeof(MediaCapabilities),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(MediaCapabilities.None));
+
+    private static readonly DependencyPropertyKey DiagnosticsPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(Diagnostics),
+            typeof(MediaDiagnostics),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(MediaDiagnostics.Empty));
+
     private static readonly DependencyPropertyKey StatePropertyKey =
         DependencyProperty.RegisterReadOnly(
             nameof(State),
@@ -78,7 +107,7 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
             nameof(PlayerFactory),
             typeof(IMediaPlayerFactory),
             typeof(MediaView),
-            new FrameworkPropertyMetadata(null));
+            new FrameworkPropertyMetadata(null, OnRestartPropertyChanged));
 
     public static readonly DependencyProperty AutoPlayProperty =
         DependencyProperty.Register(
@@ -102,8 +131,8 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
             new FrameworkPropertyMetadata(
                 1d,
                 FrameworkPropertyMetadataOptions.BindsTwoWayByDefault,
-                OnVolumeChanged),
-            IsValidVolume);
+                OnVolumeChanged,
+                CoerceVolume));
 
     public static readonly DependencyProperty IsMutedProperty =
         DependencyProperty.Register(
@@ -115,6 +144,17 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
                 FrameworkPropertyMetadataOptions.BindsTwoWayByDefault,
                 OnIsMutedChanged));
 
+    public static readonly DependencyProperty PlaybackRateProperty =
+        DependencyProperty.Register(
+            nameof(PlaybackRate),
+            typeof(double),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(
+                1d,
+                FrameworkPropertyMetadataOptions.BindsTwoWayByDefault,
+                OnPlaybackRateChanged),
+            IsValidPlaybackRate);
+
     public static readonly DependencyProperty StretchProperty =
         DependencyProperty.Register(
             nameof(Stretch),
@@ -124,6 +164,21 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
                 Stretch.Uniform,
                 FrameworkPropertyMetadataOptions.AffectsRender,
                 OnStretchChanged));
+
+    public static readonly DependencyProperty OverlayProperty =
+        DependencyProperty.Register(
+            nameof(Overlay),
+            typeof(UIElement),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(null, OnOverlayChanged));
+
+    public static readonly DependencyProperty PositionProperty = PositionPropertyKey.DependencyProperty;
+
+    public static readonly DependencyProperty DurationProperty = DurationPropertyKey.DependencyProperty;
+
+    public static readonly DependencyProperty CapabilitiesProperty = CapabilitiesPropertyKey.DependencyProperty;
+
+    public static readonly DependencyProperty DiagnosticsProperty = DiagnosticsPropertyKey.DependencyProperty;
 
     public static readonly DependencyProperty StateProperty = StatePropertyKey.DependencyProperty;
 
@@ -142,33 +197,37 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         PresentationDiagnosticsPropertyKey.DependencyProperty;
 
     private readonly MediaPlaybackController _playback = new();
+    private readonly Grid _videoSurfaceHost = new();
     private readonly MediaPresentationCoordinator _presentation;
     private EventHandler<MediaVideoFrame>? _frameReceived;
     private readonly DispatcherTimer _diagnosticsTimer = new()
     {
-        Interval = TimeSpan.FromMilliseconds(500)
+        Interval = TimeSpan.FromMilliseconds(200)
     };
     private CancellationTokenSource? _restartCancellation;
     private bool _presentationReady;
     private bool _hasOverlayChildren;
+    private bool _syncingPlaybackRate;
     private bool _isLoaded;
     private bool _disposed;
 
     public MediaView()
     {
-        _diagnosticsTimer.Tick += (_, _) => RefreshDiagnostics();
+        _diagnosticsTimer.Tick += (_, _) => RefreshPlaybackSnapshot();
         _playback.StateChanged += OnPlayerStateChanged;
         _playback.Error += OnPlayerError;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         SnapsToDevicePixels = true;
         Background = Brushes.Black;
+        AddVisualChild(_videoSurfaceHost);
         _presentation = new MediaPresentationCoordinator(
             this,
+            _videoSurfaceHost,
             mode => SetValue(EffectivePresentationModePropertyKey, mode),
             diagnostics => SetValue(PresentationDiagnosticsPropertyKey, diagnostics),
             OnPresentationFailed,
-            RefreshDiagnostics,
+            RefreshPlaybackSnapshot,
             OnNativeOverlayUnavailable);
         _presentation.SetStretch(Stretch);
         _hasOverlayChildren = _presentation.HasOverlayChildren();
@@ -223,23 +282,42 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         set => SetValue(IsMutedProperty, value);
     }
 
+    public double PlaybackRate
+    {
+        get => (double)GetValue(PlaybackRateProperty);
+        set
+        {
+            if (!double.IsFinite(value) || value is < 0.25d or > 4d)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "Playback rate must be between 0.25 and 4.0.");
+            }
+
+            SetValue(PlaybackRateProperty, value);
+        }
+    }
+
     public Stretch Stretch
     {
         get => (Stretch)GetValue(StretchProperty);
         set => SetValue(StretchProperty, value);
     }
 
-    public TimeSpan Position => _playback.Position;
-
-    public TimeSpan? Duration => _playback.Duration;
-
-    public MediaCapabilities Capabilities => _playback.Capabilities;
-
-    public double PlaybackRate
+    public UIElement? Overlay
     {
-        get => _playback.PlaybackRate;
-        set => _playback.PlaybackRate = value;
+        get => (UIElement?)GetValue(OverlayProperty);
+        set => SetValue(OverlayProperty, value);
     }
+
+    public TimeSpan Position => (TimeSpan)GetValue(PositionProperty);
+
+    public TimeSpan? Duration => (TimeSpan?)GetValue(DurationProperty);
+
+    public MediaCapabilities Capabilities => (MediaCapabilities)GetValue(CapabilitiesProperty);
+
+    public MediaDiagnostics Diagnostics => (MediaDiagnostics)GetValue(DiagnosticsProperty);
 
     public MediaPlaybackState State => (MediaPlaybackState)GetValue(StateProperty);
 
@@ -284,33 +362,15 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
     {
         VerifyAccess();
         ThrowIfDisposed();
-        if (State == MediaPlaybackState.Paused)
-        {
-            await _playback.ResumeAsync(cancellationToken);
-            return;
-        }
-        _presentation.Reset();
-        var options = OpenOptions;
-        var output = _presentation.Configure(
-            options,
-            PresentationMode,
-            Stretch);
-        _playback.Volume = Volume;
-        _playback.IsMuted = IsMuted;
-        await _playback.StartAsync(
-            PlayerFactory,
-            Source,
-            options,
-            output,
-            cancellationToken);
+        CancelPendingRestart();
+        await StartCoreAsync(cancellationToken);
     }
 
     public async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
         VerifyAccess();
-        await _playback.StopAsync(cancellationToken);
-        _presentation.Reset();
-        _presentation.ClearSoftwareFallback();
+        CancelPendingRestart();
+        await StopCoreAsync(cancellationToken);
     }
 
     public ValueTask PauseAsync(CancellationToken cancellationToken = default) =>
@@ -319,8 +379,14 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
     public ValueTask ResumeAsync(CancellationToken cancellationToken = default) =>
         _playback.ResumeAsync(cancellationToken);
 
-    public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) =>
-        _playback.SeekAsync(position, cancellationToken);
+    public async ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default)
+    {
+        await _playback.SeekAsync(position, cancellationToken);
+        if (!_disposed && CheckAccess())
+        {
+            RefreshPlaybackSnapshot();
+        }
+    }
 
     public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         _playback.CaptureSnapshotAsync(cancellationToken);
@@ -335,7 +401,7 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
 
         _disposed = true;
         _diagnosticsTimer.Stop();
-        Interlocked.Exchange(ref _restartCancellation, null)?.Cancel();
+        CancelPendingRestart();
         Loaded -= OnLoaded;
         Unloaded -= OnUnloaded;
         _playback.StateChanged -= OnPlayerStateChanged;
@@ -364,6 +430,33 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
+    protected override int VisualChildrenCount => base.VisualChildrenCount + 1;
+
+    protected override Visual GetVisualChild(int index)
+    {
+        if (index == 0)
+        {
+            return _videoSurfaceHost;
+        }
+
+        return base.GetVisualChild(index - 1);
+    }
+
+    protected override Size MeasureOverride(Size constraint)
+    {
+        _videoSurfaceHost.Measure(constraint);
+        var baseDesired = base.MeasureOverride(constraint);
+        return new Size(
+            Math.Max(_videoSurfaceHost.DesiredSize.Width, baseDesired.Width),
+            Math.Max(_videoSurfaceHost.DesiredSize.Height, baseDesired.Height));
+    }
+
+    protected override Size ArrangeOverride(Size arrangeSize)
+    {
+        _videoSurfaceHost.Arrange(new Rect(arrangeSize));
+        return base.ArrangeOverride(arrangeSize);
+    }
+
     protected override void OnVisualChildrenChanged(
         DependencyObject visualAdded,
         DependencyObject visualRemoved)
@@ -375,6 +468,11 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         }
 
         _presentation.SyncOverlayChildren();
+        HandleOverlayPresenceChange();
+    }
+
+    private void HandleOverlayPresenceChange()
+    {
         var hasOverlayChildren = _presentation.HasOverlayChildren();
         if (_hasOverlayChildren == hasOverlayChildren)
         {
@@ -397,6 +495,11 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
     private static void OnRestartPropertyChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
         var view = (MediaView)sender;
+        if (args.Property == OpenOptionsProperty && Equals(args.OldValue, args.NewValue))
+        {
+            return;
+        }
+
         view._presentation.ClearSoftwareFallback();
         if (!view._disposed &&
             view._isLoaded &&
@@ -412,7 +515,8 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         if (!view._disposed &&
             view._isLoaded &&
             (bool)args.NewValue &&
-            view.Source is not null)
+            view.Source is not null &&
+            view.PlayerFactory is not null)
         {
             _ = view.StartSafelyAsync();
         }
@@ -424,11 +528,28 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         view._playback.Volume = (double)args.NewValue;
     }
 
+    private static object CoerceVolume(DependencyObject sender, object baseValue) =>
+        baseValue is double volume && double.IsFinite(volume)
+            ? Math.Clamp(volume, 0d, 1d)
+            : 0d;
+
     private static void OnIsMutedChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
         var view = (MediaView)sender;
         view._playback.IsMuted = (bool)args.NewValue;
     }
+
+    private static void OnPlaybackRateChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        var view = (MediaView)sender;
+        if (!view._syncingPlaybackRate)
+        {
+            view._playback.PlaybackRate = (double)args.NewValue;
+        }
+    }
+
+    private static bool IsValidPlaybackRate(object value) =>
+        value is double rate && double.IsFinite(rate) && rate is >= 0.25d and <= 4d;
 
     private static void OnStretchChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
@@ -436,14 +557,61 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         view._presentation.SetStretch((Stretch)args.NewValue);
     }
 
-    private static bool IsValidVolume(object value) =>
-        value is double volume && volume is >= 0d and <= 1d && !double.IsNaN(volume);
+    private static void OnOverlayChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        var view = (MediaView)sender;
+        if (!view._presentationReady || view._disposed)
+        {
+            return;
+        }
+
+        view._presentation.SetOverlay(args.NewValue as UIElement);
+        view.HandleOverlayPresenceChange();
+    }
+
+    private async ValueTask StartCoreAsync(CancellationToken cancellationToken)
+    {
+        if (State == MediaPlaybackState.Paused)
+        {
+            await _playback.ResumeAsync(cancellationToken);
+            RefreshPlaybackSnapshot();
+            return;
+        }
+
+        _presentation.Reset();
+        var options = OpenOptions;
+        var output = _presentation.Configure(
+            options,
+            PresentationMode,
+            Stretch);
+        _playback.Volume = Volume;
+        _playback.IsMuted = IsMuted;
+        _playback.PlaybackRate = PlaybackRate;
+        await _playback.StartAsync(
+            PlayerFactory,
+            Source,
+            options,
+            output,
+            cancellationToken);
+        RefreshPlaybackSnapshot();
+    }
+
+    private async ValueTask StopCoreAsync(CancellationToken cancellationToken)
+    {
+        await _playback.StopAsync(cancellationToken);
+        _presentation.Reset();
+        _presentation.ClearSoftwareFallback();
+        RefreshPlaybackSnapshot();
+    }
+
+    private void CancelPendingRestart() =>
+        Interlocked.Exchange(ref _restartCancellation, null)?.Cancel();
 
     private void OnLoaded(object sender, RoutedEventArgs args)
     {
         _isLoaded = true;
         _presentation.OnLoaded();
-        if (AutoPlay && Source is not null)
+        if (AutoPlay && Source is not null && PlayerFactory is not null)
         {
             _ = StartSafelyAsync();
         }
@@ -464,7 +632,9 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         var request = new CancellationTokenSource();
         var previous = Interlocked.Exchange(ref _restartCancellation, request);
         previous?.Cancel();
-        _ = RestartSafelyAsync(request, request.Token);
+        _ = Dispatcher.BeginInvoke(
+            DispatcherPriority.Normal,
+            new Action(() => _ = RestartSafelyAsync(request, request.Token)));
     }
 
     private async Task RestartSafelyAsync(
@@ -473,13 +643,12 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
     {
         try
         {
-            await Task.Yield();
             cancellationToken.ThrowIfCancellationRequested();
-            await StopAsync(cancellationToken);
+            await StopCoreAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if ((_isLoaded || KeepPlaybackAlive) && Source is not null)
+            if ((_isLoaded || KeepPlaybackAlive) && Source is not null && PlayerFactory is not null)
             {
-                await StartAsync(cancellationToken);
+                await StartCoreAsync(cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -498,6 +667,11 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
 
     private async Task StartSafelyAsync()
     {
+        if (_disposed || !_isLoaded || Source is null || PlayerFactory is null)
+        {
+            return;
+        }
+
         try
         {
             await StartAsync();
@@ -510,6 +684,11 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
 
     private async Task StopSafelyAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         try
         {
             await StopAsync();
@@ -533,9 +712,9 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
                 {
                     return;
                 }
-                RefreshDiagnostics();
+                RefreshPlaybackSnapshot();
                 SetState(args.NewState);
-                if (args.NewState is MediaPlaybackState.Playing or MediaPlaybackState.Paused)
+                if (args.NewState is MediaPlaybackState.Playing or MediaPlaybackState.Paused or MediaPlaybackState.Buffering)
                 {
                     _diagnosticsTimer.Start();
                 }
@@ -545,15 +724,32 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
                 }
             }));
 
-    private void RefreshDiagnostics()
+    private void RefreshPlaybackSnapshot()
     {
         var diagnostics = _playback.RefreshDiagnostics();
+        SetValue(DiagnosticsPropertyKey, diagnostics);
         SetValue(
             IsHardwareVideoDecodingActivePropertyKey,
             diagnostics.IsHardwareVideoDecodingActive);
         SetValue(
             VideoDecoderDiagnosticsPropertyKey,
             diagnostics.VideoDecoderDiagnostics);
+        SetValue(PositionPropertyKey, _playback.Position);
+        SetValue(DurationPropertyKey, _playback.Duration);
+        SetValue(CapabilitiesPropertyKey, _playback.Capabilities);
+        var effectiveRate = _playback.PlaybackRate;
+        if (Math.Abs(PlaybackRate - effectiveRate) > 0.0001d)
+        {
+            _syncingPlaybackRate = true;
+            try
+            {
+                SetCurrentValue(PlaybackRateProperty, effectiveRate);
+            }
+            finally
+            {
+                _syncingPlaybackRate = false;
+            }
+        }
     }
 
     private void OnPlayerError(object? sender, MediaPlaybackErrorEventArgs args) =>
@@ -589,14 +785,27 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
 
     private void OnPresentationFailed(MediaPresentationFailure failure)
     {
+        if (!CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(
+                DispatcherPriority.Normal,
+                new Action(() => OnPresentationFailed(failure)));
+            return;
+        }
+
+        var code = failure.FailedMode == MediaVideoPresentationMode.NativeSurface
+            ? "NativeSurfaceFailed"
+            : "GpuCompositionFailed";
         ReportError(new MediaPlaybackError(
-            "GpuCompositionFailed",
+            code,
             failure.Exception.Message,
             IsRecoverable: true,
             failure.Exception));
         if (failure.RequiresSoftwareFallback)
         {
-            _ = RestartForPresentationFallbackAsync();
+            _ = Dispatcher.BeginInvoke(
+                DispatcherPriority.Normal,
+                new Action(() => _ = RestartForPresentationFallbackAsync()));
         }
     }
 
@@ -616,9 +825,9 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
         {
             await _playback.StopAsync();
             _presentation.Reset();
-            if (_isLoaded && Source is not null)
+            if (_isLoaded && Source is not null && PlayerFactory is not null)
             {
-                await StartAsync();
+                await StartCoreAsync(CancellationToken.None);
             }
         }
         catch (Exception exception)
@@ -675,5 +884,4 @@ public sealed class MediaView : System.Windows.Controls.Grid, IAsyncDisposable
             throw new ObjectDisposedException(nameof(MediaView));
         }
     }
-
 }

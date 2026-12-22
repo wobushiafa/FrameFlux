@@ -2,6 +2,10 @@
 class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collections.IAvaloniaListItemValidator<Avalonia.LogicalTree.ILogical>, Avalonia.Collections.IAvaloniaListItemValidator<Avalonia.Visual>, Avalonia.Controls.IResourceHost, Avalonia.Controls.IResourceNode, Avalonia.Controls.ISetInheritanceParent, Avalonia.Controls.ISetLogicalParent, Avalonia.Controls.Templates.IDataTemplateHost, Avalonia.Diagnostics.IAvaloniaObjectDebug, Avalonia.IDataContextProvider, Avalonia.INamed, Avalonia.Input.IInputElement, Avalonia.LogicalTree.ILogical, Avalonia.Rendering.IVisualBrushInitialize, Avalonia.Styling.ISetterValue, Avalonia.Styling.IStyleHost, Avalonia.Styling.IThemeVariantHost, System.ComponentModel.INotifyPropertyChanged, System.ComponentModel.ISupportInitialize, System.IAsyncDisposable
   constructor MediaView()
   field Avalonia.StyledProperty<System.Boolean> AutoPlayProperty
+  field Avalonia.StyledProperty<Avalonia.Media.IBrush?> BackgroundProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaCapabilities> CapabilitiesProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaDiagnostics> DiagnosticsProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.TimeSpan?> DurationProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaVideoPresentationMode?> EffectivePresentationModeProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.Boolean> IsHardwareVideoDecodingActiveProperty
   field Avalonia.StyledProperty<System.Boolean> IsMutedProperty
@@ -9,7 +13,9 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaPlaybackError?> LastErrorProperty
   field Avalonia.StyledProperty<FrameFlux.MediaOpenOptions> OpenOptionsProperty
   field Avalonia.StyledProperty<Avalonia.Controls.Control?> OverlayProperty
+  field Avalonia.StyledProperty<System.Double> PlaybackRateProperty
   field Avalonia.StyledProperty<FrameFlux.IMediaPlayerFactory?> PlayerFactoryProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.TimeSpan> PositionProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.String> PresentationDiagnosticsProperty
   field Avalonia.StyledProperty<FrameFlux.MediaVideoPresentationMode> PresentationModeProperty
   field Avalonia.StyledProperty<FrameFlux.MediaSource?> SourceProperty
@@ -18,7 +24,9 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.String> VideoDecoderDiagnosticsProperty
   field Avalonia.StyledProperty<System.Double> VolumeProperty
   property System.Boolean AutoPlay { get; set; }
+  property Avalonia.Media.IBrush? Background { get; set; }
   property FrameFlux.MediaCapabilities Capabilities { get; }
+  property FrameFlux.MediaDiagnostics Diagnostics { get; }
   property System.TimeSpan? Duration { get; }
   property FrameFlux.MediaVideoPresentationMode? EffectivePresentationMode { get; }
   property System.Boolean IsHardwareVideoDecodingActive { get; }
@@ -59,13 +67,19 @@ class FrameFlux.Avalonia.FrameFluxWindowsAppBuilderExtensions
 class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentModel.ISupportInitialize, System.IAsyncDisposable, System.Windows.IFrameworkInputElement, System.Windows.IInputElement, System.Windows.Markup.IAddChild, System.Windows.Markup.IHaveResources, System.Windows.Markup.IQueryAmbient, System.Windows.Media.Animation.IAnimatable, System.Windows.Media.Composition.DUCE.IResource
   constructor MediaView()
   field System.Windows.DependencyProperty AutoPlayProperty
+  field System.Windows.DependencyProperty CapabilitiesProperty
+  field System.Windows.DependencyProperty DiagnosticsProperty
+  field System.Windows.DependencyProperty DurationProperty
   field System.Windows.DependencyProperty EffectivePresentationModeProperty
   field System.Windows.DependencyProperty IsHardwareVideoDecodingActiveProperty
   field System.Windows.DependencyProperty IsMutedProperty
   field System.Windows.DependencyProperty KeepPlaybackAliveProperty
   field System.Windows.DependencyProperty LastErrorProperty
   field System.Windows.DependencyProperty OpenOptionsProperty
+  field System.Windows.DependencyProperty OverlayProperty
+  field System.Windows.DependencyProperty PlaybackRateProperty
   field System.Windows.DependencyProperty PlayerFactoryProperty
+  field System.Windows.DependencyProperty PositionProperty
   field System.Windows.DependencyProperty PresentationDiagnosticsProperty
   field System.Windows.DependencyProperty PresentationModeProperty
   field System.Windows.DependencyProperty SourceProperty
@@ -75,6 +89,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   field System.Windows.DependencyProperty VolumeProperty
   property System.Boolean AutoPlay { get; set; }
   property FrameFlux.MediaCapabilities Capabilities { get; }
+  property FrameFlux.MediaDiagnostics Diagnostics { get; }
   property System.TimeSpan? Duration { get; }
   property FrameFlux.MediaVideoPresentationMode? EffectivePresentationMode { get; }
   property System.Boolean IsHardwareVideoDecodingActive { get; }
@@ -82,6 +97,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   property System.Boolean KeepPlaybackAlive { get; set; }
   property FrameFlux.MediaPlaybackError? LastError { get; }
   property FrameFlux.MediaOpenOptions OpenOptions { get; set; }
+  property System.Windows.UIElement? Overlay { get; set; }
   property System.Double PlaybackRate { get; set; }
   property FrameFlux.IMediaPlayerFactory? PlayerFactory { get; set; }
   property System.TimeSpan Position { get; }

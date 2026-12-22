@@ -8,7 +8,8 @@ namespace FrameFlux.Wpf;
 
 internal sealed class MediaPresentationCoordinator : IDisposable
 {
-    private readonly Grid _surface;
+    private readonly Grid _ownerGrid;
+    private readonly Grid _videoSurfaceHost;
     private readonly Action<MediaVideoPresentationMode?> _modeChanged;
     private readonly Action<string> _diagnosticsChanged;
     private readonly Action<MediaPresentationFailure> _presentationFailed;
@@ -19,6 +20,7 @@ internal sealed class MediaPresentationCoordinator : IDisposable
     private readonly D3D11SwapChainPresenter _nativePresenter = new();
     private readonly NativeOverlayWindowHost _nativeOverlayHost;
     private readonly List<UIElement> _hostedOverlayChildren = [];
+    private UIElement? _overlayPropertyElement;
     private MediaVideoPresentationMode _configuredRequestedMode = MediaVideoPresentationMode.Automatic;
     private MediaVideoPresentationMode? _effectiveMode;
     private MediaVideoPresentationMode? _presentationFallbackMode;
@@ -27,32 +29,34 @@ internal sealed class MediaPresentationCoordinator : IDisposable
     private bool _disposed;
 
     internal MediaPresentationCoordinator(
-        Grid surface,
+        Grid ownerGrid,
+        Grid videoSurfaceHost,
         Action<MediaVideoPresentationMode?> modeChanged,
         Action<string> diagnosticsChanged,
         Action<MediaPresentationFailure> presentationFailed,
         Action framePresented,
         Action nativeOverlayUnavailable)
     {
-        _surface = surface;
+        _ownerGrid = ownerGrid;
+        _videoSurfaceHost = videoSurfaceHost;
         _modeChanged = modeChanged;
         _diagnosticsChanged = diagnosticsChanged;
         _presentationFailed = presentationFailed;
         _framePresented = framePresented;
         _nativeOverlayUnavailable = nativeOverlayUnavailable;
         _nativeOverlayHost = new NativeOverlayWindowHost(
-            surface,
+            ownerGrid,
             OnNativeOverlayUnavailable);
         _softwareOutput.FramePresented += OnSoftwareFramePresented;
-        _surface.Children.Add(_softwareOutput);
+        _videoSurfaceHost.Children.Add(_softwareOutput);
         _compositedOutput.Visibility = Visibility.Collapsed;
         _compositedOutput.FramePresented += OnCompositedFramePresented;
         _compositedOutput.PresentationFailed += OnCompositedPresentationFailed;
-        _surface.Children.Add(_compositedOutput);
+        _videoSurfaceHost.Children.Add(_compositedOutput);
         _nativePresenter.Visibility = Visibility.Collapsed;
         _nativePresenter.FramePresented += OnNativeFramePresented;
         _nativePresenter.PresentationFailed += OnNativePresentationFailed;
-        _surface.Children.Add(_nativePresenter);
+        _videoSurfaceHost.Children.Add(_nativePresenter);
     }
 
     internal bool IsReparentingOverlays => _isReparentingOverlays;
@@ -115,6 +119,56 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         _nativePresenter.SetStretch(stretch);
     }
 
+    internal void SetOverlay(UIElement? overlay)
+    {
+        if (ReferenceEquals(_overlayPropertyElement, overlay))
+        {
+            return;
+        }
+
+        var previous = _overlayPropertyElement;
+        if (previous is not null)
+        {
+            RemoveOverlayPropertyElement(previous);
+        }
+
+        _overlayPropertyElement = overlay;
+        if (_effectiveMode == MediaVideoPresentationMode.NativeSurface)
+        {
+            if (overlay is not null && _nativeOverlayHost.CanHost(out _))
+            {
+                if (!_hostedOverlayChildren.Contains(overlay))
+                {
+                    _hostedOverlayChildren.Add(overlay);
+                }
+
+                if (_nativeOverlayHost.IsActive)
+                {
+                    _nativeOverlayHost.AddOverlay(overlay);
+                }
+                else
+                {
+                    _nativeOverlayHost.Activate(_hostedOverlayChildren);
+                }
+
+                _diagnosticsChanged("NativeSurface (Overlay window active)");
+                return;
+            }
+
+            if (!HasOverlayChildren())
+            {
+                RestoreHostedOverlaysToOwner();
+                _diagnosticsChanged("NativeSurface");
+                return;
+            }
+        }
+
+        if (overlay is not null && !_videoSurfaceHost.Children.Contains(overlay))
+        {
+            _videoSurfaceHost.Children.Add(overlay);
+        }
+    }
+
     internal void SyncOverlayChildren()
     {
         if (_disposed || _effectiveMode != MediaVideoPresentationMode.NativeSurface)
@@ -130,7 +184,7 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         }
         else if (!HasOverlayChildren() && _nativeOverlayHost.IsActive)
         {
-            RestoreHostedOverlaysToSurface();
+            RestoreHostedOverlaysToOwner();
             _diagnosticsChanged("NativeSurface");
         }
     }
@@ -165,7 +219,7 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         }
 
         _disposed = true;
-        RestoreHostedOverlaysToSurface();
+        RestoreHostedOverlaysToOwner();
         _nativeOverlayHost.Dispose();
         _softwareOutput.FramePresented -= OnSoftwareFramePresented;
         _compositedOutput.FramePresented -= OnCompositedFramePresented;
@@ -178,16 +232,38 @@ internal sealed class MediaPresentationCoordinator : IDisposable
     }
 
     internal bool HasOverlayChildren() =>
+        _overlayPropertyElement is not null ||
         _hostedOverlayChildren.Count > 0 ||
-        _surface.Children.Cast<UIElement>().Any(IsUserOverlayChild);
+        _ownerGrid.Children.Count > 0;
 
-    private bool IsUserOverlayChild(UIElement child) =>
-        !ReferenceEquals(child, _softwareOutput) &&
-        !ReferenceEquals(child, _compositedOutput) &&
-        !ReferenceEquals(child, _nativePresenter);
+    private List<UIElement> GetInlineOverlayChildren()
+    {
+        var result = new List<UIElement>();
+        if (_overlayPropertyElement is not null &&
+            _videoSurfaceHost.Children.Contains(_overlayPropertyElement))
+        {
+            result.Add(_overlayPropertyElement);
+        }
 
-    private List<UIElement> GetInlineOverlayChildren() =>
-        _surface.Children.Cast<UIElement>().Where(IsUserOverlayChild).ToList();
+        foreach (UIElement child in _ownerGrid.Children)
+        {
+            if (!result.Contains(child))
+            {
+                result.Add(child);
+            }
+        }
+
+        return result;
+    }
+
+    private void RemoveOverlayPropertyElement(UIElement previous)
+    {
+        _videoSurfaceHost.Children.Remove(previous);
+        if (_hostedOverlayChildren.Remove(previous) && _nativeOverlayHost.IsActive)
+        {
+            _nativeOverlayHost.RemoveOverlay(previous);
+        }
+    }
 
     private void ApplyOverlayPlacement(bool useNativeOverlayHost)
     {
@@ -206,7 +282,7 @@ internal sealed class MediaPresentationCoordinator : IDisposable
             return;
         }
 
-        RestoreHostedOverlaysToSurface();
+        RestoreHostedOverlaysToOwner();
     }
 
     private void MoveInlineOverlaysToHost(List<UIElement> inlineOverlays)
@@ -216,7 +292,15 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         {
             foreach (var child in inlineOverlays)
             {
-                _surface.Children.Remove(child);
+                if (ReferenceEquals(child, _overlayPropertyElement))
+                {
+                    _videoSurfaceHost.Children.Remove(child);
+                }
+                else
+                {
+                    _ownerGrid.Children.Remove(child);
+                }
+
                 if (!_hostedOverlayChildren.Contains(child))
                 {
                     _hostedOverlayChildren.Add(child);
@@ -241,7 +325,7 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         }
     }
 
-    private void RestoreHostedOverlaysToSurface()
+    private void RestoreHostedOverlaysToOwner()
     {
         if (!_nativeOverlayHost.IsActive && _hostedOverlayChildren.Count == 0)
         {
@@ -251,25 +335,35 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         _isReparentingOverlays = true;
         try
         {
-            _nativeOverlayHost.Deactivate(child =>
-            {
-                if (!_surface.Children.Contains(child))
-                {
-                    _surface.Children.Add(child);
-                }
-            });
+            _nativeOverlayHost.Deactivate(RestoreSingleOverlayChild);
             foreach (var child in _hostedOverlayChildren)
             {
-                if (!_surface.Children.Contains(child))
-                {
-                    _surface.Children.Add(child);
-                }
+                RestoreSingleOverlayChild(child);
             }
+
             _hostedOverlayChildren.Clear();
         }
         finally
         {
             _isReparentingOverlays = false;
+        }
+    }
+
+    private void RestoreSingleOverlayChild(UIElement child)
+    {
+        if (ReferenceEquals(child, _overlayPropertyElement))
+        {
+            if (!_videoSurfaceHost.Children.Contains(child))
+            {
+                _videoSurfaceHost.Children.Add(child);
+            }
+
+            return;
+        }
+
+        if (!_ownerGrid.Children.Contains(child))
+        {
+            _ownerGrid.Children.Add(child);
         }
     }
 
@@ -343,7 +437,7 @@ internal sealed class MediaPresentationCoordinator : IDisposable
             return;
         }
 
-        RestoreHostedOverlaysToSurface();
+        RestoreHostedOverlaysToOwner();
         _nativeOverlayUnavailable();
     }
 
@@ -361,17 +455,23 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         bool failedNativeSurface,
         MediaPresentationFailure failure)
     {
-        if (failure.RequiresSoftwareFallback)
+        var enrichedFailure = failure with
+        {
+            FailedMode = failedNativeSurface
+                ? MediaVideoPresentationMode.NativeSurface
+                : MediaVideoPresentationMode.GpuComposition
+        };
+        if (enrichedFailure.RequiresSoftwareFallback)
         {
             _presentationFallbackMode = MediaPresentationFallbackPolicy.Resolve(
                 failedNativeSurface,
                 gpuCompositionAvailable: OperatingSystem.IsWindows());
             _presentationFallbackReason = failedNativeSurface
-                ? $"Runtime NativeSurface failure: {failure.Exception.Message}"
-                : $"Runtime GpuComposition failure: {failure.Exception.Message}";
+                ? $"Runtime NativeSurface failure: {enrichedFailure.Exception.Message}"
+                : $"Runtime GpuComposition failure: {enrichedFailure.Exception.Message}";
         }
 
-        _presentationFailed(failure);
+        _presentationFailed(enrichedFailure);
     }
 
     private void UpdatePresentationState(

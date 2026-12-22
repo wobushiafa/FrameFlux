@@ -1,4 +1,6 @@
-namespace FrameFlux.Capture;
+using System.Diagnostics;
+
+namespace FrameFlux;
 
 /// <summary>
 /// Associates a source predicate with an <see cref="IMediaPlayerFactory"/>.
@@ -65,8 +67,23 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
             get => CurrentPlayer?.PlaybackRate ?? _playbackRate;
             set
             {
-                _playbackRate = value;
-                if (CurrentPlayer is { } player)
+                if (!double.IsFinite(value) || value is < 0.25d or > 4d)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(value),
+                        value,
+                        "Playback rate must be between 0.25 and 4.0.");
+                }
+
+                IMediaPlayer? player;
+                lock (_sync)
+                {
+                    RuntimeCompat.NotDisposed(_disposed, this);
+                    _playbackRate = value;
+                    player = _innerPlayer;
+                }
+
+                if (player is not null)
                 {
                     player.PlaybackRate = value;
                 }
@@ -78,8 +95,23 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
             get => CurrentPlayer?.Volume ?? _volume;
             set
             {
-                _volume = value;
-                if (CurrentPlayer is { } player)
+                if (value is < 0d or > 1d || double.IsNaN(value))
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(value),
+                        value,
+                        "Volume must be between 0.0 and 1.0.");
+                }
+
+                IMediaPlayer? player;
+                lock (_sync)
+                {
+                    RuntimeCompat.NotDisposed(_disposed, this);
+                    _volume = value;
+                    player = _innerPlayer;
+                }
+
+                if (player is not null)
                 {
                     player.Volume = value;
                 }
@@ -91,8 +123,15 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
             get => CurrentPlayer?.IsMuted ?? _isMuted;
             set
             {
-                _isMuted = value;
-                if (CurrentPlayer is { } player)
+                IMediaPlayer? player;
+                lock (_sync)
+                {
+                    RuntimeCompat.NotDisposed(_disposed, this);
+                    _isMuted = value;
+                    player = _innerPlayer;
+                }
+
+                if (player is not null)
                 {
                     player.IsMuted = value;
                 }
@@ -112,6 +151,7 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
             {
                 lock (_sync)
                 {
+                    RuntimeCompat.NotDisposed(_disposed, this);
                     _videoOutput = value;
                     if (_innerPlayer is not null)
                     {
@@ -155,9 +195,11 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
                 var targetFactory = ResolveFactory(source);
                 IMediaPlayer? playerToDispose = null;
                 IMediaPlayer targetPlayer;
+                double requestedPlaybackRate;
 
                 lock (_sync)
                 {
+                    requestedPlaybackRate = _playbackRate;
                     if (_innerPlayer is not null && ReferenceEquals(_innerFactory, targetFactory))
                     {
                         targetPlayer = _innerPlayer;
@@ -185,6 +227,11 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
                 }
 
                 await targetPlayer.OpenAsync(source, options, cancellationToken).ConfigureAwait(false);
+
+                if (requestedPlaybackRate != 1d && targetPlayer.Capabilities.CanChangePlaybackRate)
+                {
+                    targetPlayer.PlaybackRate = requestedPlaybackRate;
+                }
             }
             finally
             {
@@ -270,12 +317,38 @@ public sealed class RoutingMediaPlayerFactory : IMediaPlayerFactory
         }
 
         private void OnInnerStateChanged(object? sender, MediaPlaybackStateChangedEventArgs e) =>
-            StateChanged?.Invoke(this, e);
+            PublishEvent(StateChanged, e, "state");
 
         private void OnInnerError(object? sender, MediaPlaybackErrorEventArgs e) =>
-            Error?.Invoke(this, e);
+            PublishEvent(Error, e, "error");
 
         private void OnInnerFrameReceived(object? sender, MediaVideoFrame e) =>
-            FrameReceived?.Invoke(this, e);
+            PublishEvent(FrameReceived, e, "frame");
+
+        private void PublishEvent<TEventArgs>(
+            EventHandler<TEventArgs>? handlers,
+            TEventArgs args,
+            string eventName)
+        {
+            if (handlers is null)
+            {
+                return;
+            }
+
+            foreach (EventHandler<TEventArgs> subscriber in handlers.GetInvocationList())
+            {
+                try
+                {
+                    subscriber(this, args);
+                }
+                catch (Exception exception)
+                {
+                    Trace.TraceWarning(
+                        "RoutingMediaPlayer {0} subscriber failed: {1}",
+                        eventName,
+                        exception);
+                }
+            }
+        }
     }
 }

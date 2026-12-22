@@ -21,9 +21,10 @@ Player.PlayerFactory = new FfmpegMediaPlayerFactory();
 
 将 `MediaView.PresentationMode` 设为 `GpuComposition` 或 `NativeSurface` 并配合支持硬件解码的 `OpenOptions.Video.DecodingPolicy`，即可实现 Windows 端到端零 CPU 回读硬解呈现：
 
-- **`GpuComposition`（Windows 默认推荐）**：将解码器 D3D11 纹理转换为共享 BGRA 纹理并通过 D3D9Ex 提供给 WPF `D3DImage`。由于 `MediaView` 继承自 `Grid`，直接在其内部声明的 WPF 子元素均可叠加渲染在视频上方。
-- **`NativeSurface`**：通过托管在子 HWND 内的 DXGI SwapChain 直接投屏，延迟最低；当存在浮层子元素且控件挂载于顶层 `Window` 时，控件内部会通过 `AllowsTransparency` 透明跟随浮窗托管浮层（支持视口裁切与空白/`IsHitTestVisible="False"` 穿透，退出 `NativeSurface` 或停止时自动归还至 `MediaView.Children`）；若宿主非顶层 `Window` 或透明浮窗不可用，则自动优雅回退至 `GpuComposition`（再回退 `SoftwareBitmap`）。
+- **`GpuComposition`（Windows 默认推荐）**：将解码器 D3D11 纹理转换为共享 BGRA 纹理并通过 D3D9Ex 提供给 WPF `D3DImage`。`MediaView` 继承自 `Grid`，其内部渲染表面宿主与公开 `Children` 视觉隔离（`Children.Clear()` 不会破坏视频渲染器），既支持直接添加子元素也支持与 Avalonia 对称的 `Overlay` 依赖属性。
+- **`NativeSurface`**：通过托管在子 HWND 内的 DXGI SwapChain 直接投屏，延迟最低；当存在浮层（`Overlay` 或 `Children`）且控件挂载于顶层 `Window` 时，控件内部会通过 `AllowsTransparency` 透明跟随浮窗托管浮层（支持视口裁切与空白/`IsHitTestVisible="False"` 穿透，退出 `NativeSurface` 或停止时自动归还）；若宿主非顶层 `Window` 或透明浮窗不可用，则自动优雅回退至 `GpuComposition`（再回退 `SoftwareBitmap`）。
 - **`SoftwareBitmap`**：基于 `WriteableBitmap` 的 CPU 渲染路径，兼容性最佳，支持浮层与快照。
+- **响应式绑定**：`PlayerFactory` 支持在 `Source` 之后延迟绑定就绪后自动触发 `AutoPlay`；`PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics` 均作为依赖属性暴露，可直接参与 MVVM 数据绑定。
 
 ```csharp
 Player.OpenOptions = new MediaOpenOptions

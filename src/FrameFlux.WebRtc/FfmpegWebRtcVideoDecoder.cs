@@ -66,7 +66,13 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, int> HardwareFormats = new();
     private IntPtr _getFormatPointer;
     private VideoCodecsEnum? _currentCodec;
+    private int _singleSnapshotRequested;
     private bool _disposed;
+
+    internal event Action<MediaSnapshot>? OneShotSnapshotCaptured;
+
+    internal void RequestSingleSnapshot() =>
+        Interlocked.Exchange(ref _singleSnapshotRequested, 1);
 
     /// <summary>
     /// Gets a value indicating whether native FFmpeg libraries are available on this system.
@@ -208,6 +214,11 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
                         // Path A: Presenter supports direct D3D11Texture (GpuComposition / NativeSurface)
                         if (CanOutputD3D11Texture && _frameClone is not null && width > 0 && height > 0 && data0 != IntPtr.Zero)
                         {
+                            if (Interlocked.Exchange(ref _singleSnapshotRequested, 0) != 0)
+                            {
+                                TryCaptureOneShotHardwareSnapshot(width, height);
+                            }
+
                             var clone = _frameClone(_frame);
                             if (clone != IntPtr.Zero)
                             {
@@ -453,6 +464,86 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
                     }
                 }
             }
+        }
+    }
+
+    private unsafe void TryCaptureOneShotHardwareSnapshot(int width, int height)
+    {
+        var handler = OneShotSnapshotCaptured;
+        if (handler is null || _hwFrameTransferData is null || width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _frameUnref!(_transferFrame);
+            if (_hwFrameTransferData(_transferFrame, _frame, 0) < 0)
+            {
+                return;
+            }
+
+            var pixFmt = Marshal.ReadInt32(_transferFrame, 116);
+            var data0 = Marshal.ReadIntPtr(_transferFrame, 0);
+            var data1 = Marshal.ReadIntPtr(_transferFrame, IntPtr.Size);
+            var data2 = Marshal.ReadIntPtr(_transferFrame, IntPtr.Size * 2);
+            var lineSize0 = Marshal.ReadInt32(_transferFrame, 64);
+            var lineSize1 = Marshal.ReadInt32(_transferFrame, 68);
+            var lineSize2 = Marshal.ReadInt32(_transferFrame, 72);
+            if (data0 == IntPtr.Zero || lineSize0 <= 0)
+            {
+                return;
+            }
+
+            var bgraStride = checked(width * 4);
+            var bgraBytes = RuntimeCompat.AllocateBytes(checked(bgraStride * height));
+            fixed (byte* dst = bgraBytes)
+            {
+                if (pixFmt == 23 && data1 != IntPtr.Zero && lineSize1 > 0) // NV12
+                {
+                    WebRtcPixelConverter.Nv12ToBgra32(
+                        data0, lineSize0, data1, lineSize1, (IntPtr)dst, width, height, bgraStride);
+                }
+                else if (pixFmt is 0 or 12 && data1 != IntPtr.Zero && data2 != IntPtr.Zero && lineSize1 > 0 && lineSize2 > 0) // YUV420P/YUVJ420P
+                {
+                    WebRtcPixelConverter.Yuv420PToBgra32(
+                        data0, lineSize0, data1, lineSize1, data2, lineSize2, (IntPtr)dst, width, height, bgraStride, pixFmt == 12);
+                }
+                else if (pixFmt is 28 or 30 or 32) // BGRA/BGR0
+                {
+                    var src = (byte*)data0;
+                    for (var row = 0; row < height; row++)
+                    {
+                        Buffer.MemoryCopy(
+                            src + ((long)row * lineSize0),
+                            dst + ((long)row * bgraStride),
+                            bgraStride,
+                            bgraStride);
+                    }
+                }
+                else
+                {
+                    return;
+                }
+            }
+
+            handler(new MediaSnapshot(
+                bgraBytes,
+                width,
+                height,
+                bgraStride,
+                MediaPixelFormat.Bgra32,
+                DateTimeOffset.UtcNow));
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "WebRTC hardware snapshot transfer failed: {0}",
+                exception.Message);
+        }
+        finally
+        {
+            _frameUnref!(_transferFrame);
         }
     }
 

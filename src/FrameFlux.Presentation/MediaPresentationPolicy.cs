@@ -216,6 +216,9 @@ internal sealed record MediaPresentationFailure(
     internal bool RequiresBackendRestart { get; init; }
 
     internal int RestartAttemptCount { get; init; }
+
+    internal MediaVideoPresentationMode FailedMode { get; init; } =
+        MediaVideoPresentationMode.GpuComposition;
 }
 
 internal sealed class MediaPresentationFailureTracker(int maximumAttempts = 3)

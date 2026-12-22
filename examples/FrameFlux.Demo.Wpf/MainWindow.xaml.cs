@@ -11,8 +11,12 @@ namespace FrameFlux.Demo.Wpf;
 public partial class MainWindow : Window
 {
     private static readonly IMediaPlayerFactory FfmpegPlayerFactory = new FfmpegMediaPlayerFactory();
-    private static readonly IMediaPlayerFactory WebRtcPlayerFactory = new WebRtcMediaPlayerFactory();
-    private static readonly IMediaPlayerFactory CapturePlayerFactory = new CaptureMediaPlayerFactory();
+    private static readonly IMediaPlayerFactory WebRtcPlayerFactory = WebRtcMediaPlayerFactory.Instance;
+    private static readonly IMediaPlayerFactory CapturePlayerFactory = CaptureMediaPlayerFactory.Instance;
+    private static readonly IMediaPlayerFactory AutoRoutingPlayerFactory = new RoutingMediaPlayerFactory(
+        fallbackFactory: FfmpegPlayerFactory,
+        new MediaPlayerRoute(CaptureSource.IsCaptureSource, CapturePlayerFactory),
+        new MediaPlayerRoute(WebRtcSource.IsWebRtcSource, WebRtcPlayerFactory));
 
     private sealed record CameraChoice(MediaCaptureDeviceInfo? Device, string Label)
     {
@@ -46,12 +50,15 @@ public partial class MainWindow : Window
     private readonly DependencyPropertyDescriptor _presentationDiagnosticsDescriptor;
     private readonly DependencyPropertyDescriptor _isMutedDescriptor;
     private readonly DependencyPropertyDescriptor _stretchDescriptor;
+    private readonly DependencyPropertyDescriptor _positionDescriptor;
+    private readonly DependencyPropertyDescriptor _durationDescriptor;
+    private readonly DependencyPropertyDescriptor _capabilitiesDescriptor;
 
     public MainWindow()
     {
         InitializeComponent();
         InitializePlaybackControls();
-        Player.PlayerFactory = FfmpegPlayerFactory;
+        Player.PlayerFactory = AutoRoutingPlayerFactory;
         BackendComboBox.ItemsSource = new[] { "Auto", "Media (FFmpeg)", "WebRTC", "USB Capture" };
         BackendComboBox.SelectedIndex = 0;
         _hardwareDiagnosticsDescriptor = DependencyPropertyDescriptor.FromProperty(
@@ -69,11 +76,23 @@ public partial class MainWindow : Window
         _stretchDescriptor = DependencyPropertyDescriptor.FromProperty(
             FrameFlux.Wpf.MediaView.StretchProperty,
             typeof(FrameFlux.Wpf.MediaView))!;
+        _positionDescriptor = DependencyPropertyDescriptor.FromProperty(
+            FrameFlux.Wpf.MediaView.PositionProperty,
+            typeof(FrameFlux.Wpf.MediaView))!;
+        _durationDescriptor = DependencyPropertyDescriptor.FromProperty(
+            FrameFlux.Wpf.MediaView.DurationProperty,
+            typeof(FrameFlux.Wpf.MediaView))!;
+        _capabilitiesDescriptor = DependencyPropertyDescriptor.FromProperty(
+            FrameFlux.Wpf.MediaView.CapabilitiesProperty,
+            typeof(FrameFlux.Wpf.MediaView))!;
         _hardwareDiagnosticsDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
         _decoderDiagnosticsDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
         _presentationDiagnosticsDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
         _isMutedDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
         _stretchDescriptor.AddValueChanged(Player, Player_DiagnosticsChanged);
+        _positionDescriptor.AddValueChanged(Player, Player_TimelineChanged);
+        _durationDescriptor.AddValueChanged(Player, Player_TimelineChanged);
+        _capabilitiesDescriptor.AddValueChanged(Player, Player_TimelineChanged);
         var options = new MediaOpenOptions
         {
             Network = new MediaNetworkOptions
@@ -223,12 +242,10 @@ public partial class MainWindow : Window
             1 => FfmpegPlayerFactory,
             2 => WebRtcPlayerFactory,
             3 => CapturePlayerFactory,
-            _ => isCapture
-                ? CapturePlayerFactory
-                : IsWebRtcSource(source) ? WebRtcPlayerFactory : FfmpegPlayerFactory
+            _ => AutoRoutingPlayerFactory
         };
         Player.Source = source;
-        var isSeekable = !isCapture && (source.Uri.IsFile ||
+        var isSeekable = !isCapture && !WebRtcSource.IsWebRtcSource(source) && (source.Uri.IsFile ||
             (source.Uri.Scheme is "http" or "https" &&
              ConventionalMediaExtensions.Contains(System.IO.Path.GetExtension(source.Uri.AbsolutePath)) &&
              !source.Uri.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)));
@@ -272,38 +289,6 @@ public partial class MainWindow : Window
         ".ogg",
         ".flac"
     };
-
-    private static bool IsWebRtcSource(MediaSource source)
-    {
-        var uri = source.Uri;
-        if (uri.Scheme is "webrtc" or "ws" or "wss" or "data")
-        {
-            return true;
-        }
-
-        if (uri.Scheme is "http" or "https")
-        {
-            var path = uri.AbsolutePath;
-            if (path.EndsWith("/whep", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("/whip", StringComparison.OrdinalIgnoreCase) ||
-                path.Equals("/api/ws", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("/stream.html", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("/links.html", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            var extension = System.IO.Path.GetExtension(uri.AbsolutePath);
-            if (ConventionalMediaExtensions.Contains(extension))
-            {
-                return false;
-            }
-
-            throw new InvalidOperationException("HTTP source type is unclear. Select Media (FFmpeg) or WebRTC in Player.");
-        }
-
-        return false;
-    }
 
     private void SetSourceCommandsEnabled(bool enabled)
     {
@@ -356,8 +341,14 @@ public partial class MainWindow : Window
         Player.Stretch = StretchCycle[(currentIndex + 1) % StretchCycle.Length];
     }
 
-    private void Player_PlaybackStateChanged(object? sender, MediaPlaybackStateChangedEventArgs eventArgs) =>
+    private void Player_PlaybackStateChanged(object? sender, MediaPlaybackStateChangedEventArgs eventArgs)
+    {
         RefreshPlaybackStatus(eventArgs.NewState);
+        RefreshTimeline();
+    }
+
+    private void Player_TimelineChanged(object? sender, EventArgs eventArgs) =>
+        RefreshTimeline();
 
     private void Player_DiagnosticsChanged(object? sender, EventArgs eventArgs) =>
         RefreshPlaybackStatus(Player.State);
@@ -392,6 +383,9 @@ public partial class MainWindow : Window
         _presentationDiagnosticsDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
         _isMutedDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
         _stretchDescriptor.RemoveValueChanged(Player, Player_DiagnosticsChanged);
+        _positionDescriptor.RemoveValueChanged(Player, Player_TimelineChanged);
+        _durationDescriptor.RemoveValueChanged(Player, Player_TimelineChanged);
+        _capabilitiesDescriptor.RemoveValueChanged(Player, Player_TimelineChanged);
         await Player.DisposeAsync();
     }
 }

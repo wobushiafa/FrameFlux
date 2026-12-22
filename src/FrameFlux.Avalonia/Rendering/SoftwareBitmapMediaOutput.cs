@@ -18,6 +18,8 @@ internal sealed class SoftwareBitmapMediaOutput : Image, IMediaVideoOutput, IDis
     internal SoftwareBitmapMediaOutput()
     {
         _renderLatestFrame = RenderLatestFrame;
+        ClipToBounds = true;
+        IsHitTestVisible = false;
     }
 
     public MediaFrameStorageKind PreferredFrameStorage => MediaFrameStorageKind.CpuMemory;

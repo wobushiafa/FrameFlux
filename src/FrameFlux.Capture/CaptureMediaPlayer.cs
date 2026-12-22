@@ -566,7 +566,16 @@ public sealed class CaptureMediaPlayer : IMediaPlayer
                 capturedAt);
             for (var i = 0; i < subscribers.Length; i++)
             {
-                subscribers[i](this, videoFrame);
+                try
+                {
+                    subscribers[i](this, videoFrame);
+                }
+                catch (Exception exception)
+                {
+                    Trace.TraceWarning(
+                        "CaptureMediaPlayer FrameReceived subscriber failed: {0}",
+                        exception);
+                }
             }
         }
     }

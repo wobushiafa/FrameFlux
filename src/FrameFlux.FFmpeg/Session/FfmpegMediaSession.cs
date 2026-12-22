@@ -75,6 +75,7 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
     private bool _requiresCpuFrames;
     private MediaPlaybackState _state = MediaPlaybackState.Idle;
     private MediaSnapshot? _lastSnapshot;
+    private TaskCompletionSource<MediaSnapshot?>? _pendingSnapshotTcs;
     private FfmpegPerformanceSnapshot _lastPerformance;
     private string? _lastError;
     private bool _isHardwareVideoDecodingActive;
@@ -517,15 +518,42 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
         return client.SeekAsync(position, cancellationToken);
     }
 
-    public ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<MediaSnapshot?> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        Task<MediaSnapshot?>? waitTask = null;
+        FfmpegPlaybackClient? client = null;
         lock (_sync)
         {
-            return RuntimeCompat.Result(
-                _lastSnapshot is null
-                    ? null
-                    : _lastSnapshot with { Data = _lastSnapshot.Data.ToArray() });
+            if (_lastSnapshot is { } cached)
+            {
+                return cached with { Data = cached.Data.ToArray() };
+            }
+
+            if (Options.Video.SnapshotPolicy != MediaSnapshotPolicy.KeepLatestFrame ||
+                _client is null ||
+                _state is not (MediaPlaybackState.Playing or MediaPlaybackState.Buffering))
+            {
+                return null;
+            }
+
+            client = _client;
+            _pendingSnapshotTcs ??= new TaskCompletionSource<MediaSnapshot?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            waitTask = _pendingSnapshotTcs.Task;
+        }
+
+        client.RequestSingleSnapshot();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            var captured = await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            return captured is null ? null : captured with { Data = captured.Data.ToArray() };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
         }
     }
 
@@ -569,6 +597,8 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
                     _client = null;
                     _stopTask = null;
                     _lastSnapshot = null;
+                    _pendingSnapshotTcs?.TrySetResult(null);
+                    _pendingSnapshotTcs = null;
                     sharedPlatformOutput = _sharedPlatformOutput;
                     _sharedPlatformOutput = null;
                 }
@@ -617,7 +647,8 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             LowLatency = Options.Network.LatencyMode == MediaLatencyMode.Low,
             EnableAudio = Options.Audio.IsEnabled,
             CreateSnapshotFrames =
-                Options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame,
+                Options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame &&
+                ResolveSessionFrameDeliveryMode() == FfmpegFrameDeliveryMode.CpuMemory,
             AudioGainDecibels = Options.Audio.GainDecibels,
             AudioOutputDeviceId = Options.Audio.OutputDeviceId,
             AudioBufferDurationMilliseconds = ToMilliseconds(Options.Audio.BufferDuration),
@@ -741,23 +772,34 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             }
 
             var keepLatestFrame = Options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame;
-            var frame = TryCopyFrame(lease, keepLatestFrame || subscribers.Length > 0);
+            var snapshotRequested = Volatile.Read(ref _pendingSnapshotTcs) is not null;
+            var frame = TryCopyFrame(lease, keepLatestFrame || snapshotRequested || subscribers.Length > 0);
             if (frame is not null)
             {
-                lock (_sync)
+                TaskCompletionSource<MediaSnapshot?>? snapshotTcs = null;
+                MediaSnapshot? snapshot = null;
+                if (keepLatestFrame || snapshotRequested)
                 {
-                    if (keepLatestFrame)
+                    snapshot = new MediaSnapshot(
+                        frame.Data,
+                        frame.Width,
+                        frame.Height,
+                        frame.Stride,
+                        frame.PixelFormat,
+                        frame.CapturedAt);
+                    lock (_sync)
                     {
-                        _lastSnapshot = new MediaSnapshot(
-                            frame.Data,
-                            frame.Width,
-                            frame.Height,
-                            frame.Stride,
-                            frame.PixelFormat,
-                            frame.CapturedAt);
+                        if (keepLatestFrame)
+                        {
+                            _lastSnapshot = snapshot;
+                        }
+
+                        snapshotTcs = _pendingSnapshotTcs;
+                        _pendingSnapshotTcs = null;
                     }
                 }
 
+                snapshotTcs?.TrySetResult(snapshot);
                 PublishFrame(subscribers, frame);
             }
 
@@ -796,29 +838,40 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             Action<IMediaFrameLease>? supplementaryConsumer;
             EventHandler<MediaVideoFrame>[] subscribers;
             var keepLatestFrame = Options.Video.SnapshotPolicy == MediaSnapshotPolicy.KeepLatestFrame;
+            var snapshotRequested = Volatile.Read(ref _pendingSnapshotTcs) is not null;
             lock (_sync)
             {
                 subscribers = _frameReceivedSnapshot;
                 supplementaryConsumer = _supplementaryCpuFrameLeaseConsumer;
             }
 
-            var frame = TryCopyFrame(lease, keepLatestFrame || subscribers.Length > 0);
+            var frame = TryCopyFrame(lease, keepLatestFrame || snapshotRequested || subscribers.Length > 0);
             if (frame is not null)
             {
-                lock (_sync)
+                TaskCompletionSource<MediaSnapshot?>? snapshotTcs = null;
+                MediaSnapshot? snapshot = null;
+                if (keepLatestFrame || snapshotRequested)
                 {
-                    if (keepLatestFrame)
+                    snapshot = new MediaSnapshot(
+                        frame.Data,
+                        frame.Width,
+                        frame.Height,
+                        frame.Stride,
+                        frame.PixelFormat,
+                        frame.CapturedAt);
+                    lock (_sync)
                     {
-                        _lastSnapshot = new MediaSnapshot(
-                            frame.Data,
-                            frame.Width,
-                            frame.Height,
-                            frame.Stride,
-                            frame.PixelFormat,
-                            frame.CapturedAt);
+                        if (keepLatestFrame)
+                        {
+                            _lastSnapshot = snapshot;
+                        }
+
+                        snapshotTcs = _pendingSnapshotTcs;
+                        _pendingSnapshotTcs = null;
                     }
                 }
 
+                snapshotTcs?.TrySetResult(snapshot);
                 PublishFrame(subscribers, frame);
             }
 

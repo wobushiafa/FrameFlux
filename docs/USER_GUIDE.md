@@ -359,7 +359,7 @@ var byPort = CaptureSource.FromUsbPort(
 
 ### 6.1 单控件多协议路由（`RoutingMediaPlayerFactory`）
 
-使用 `FrameFlux.Capture` 提供的 `RoutingMediaPlayerFactory`，只需一个 `MediaView` 即可同时播放本地摄像头、WebRTC、RTSP、HLS 与本地文件：
+使用 `FrameFlux.Abstractions` 提供的 `RoutingMediaPlayerFactory`（`FrameFlux` 命名空间，无需额外引入 `FrameFlux.Capture` 即可自由组合任意引擎），只需一个 `MediaView` 即可同时播放本地摄像头、WebRTC、RTSP、HLS 与本地文件：
 
 ```csharp
 using FrameFlux;
@@ -374,26 +374,10 @@ var captureFactory = CaptureMediaPlayerFactory.Instance;
 IMediaPlayerFactory unifiedFactory = new RoutingMediaPlayerFactory(
     fallbackFactory: ffmpegFactory,
     new MediaPlayerRoute(CaptureSource.IsCaptureSource, captureFactory),
-    new MediaPlayerRoute(IsWebRtcSource, webRtcFactory));
+    new MediaPlayerRoute(WebRtcSource.IsWebRtcSource, webRtcFactory));
 
 // 注入到 WPF 或 Avalonia 的 MediaView
 Player.PlayerFactory = unifiedFactory;
-
-static bool IsWebRtcSource(MediaSource source)
-{
-    var scheme = source.Uri.Scheme;
-    if (scheme.Equals("webrtc", StringComparison.OrdinalIgnoreCase) ||
-        scheme.Equals("ws", StringComparison.OrdinalIgnoreCase) ||
-        scheme.Equals("wss", StringComparison.OrdinalIgnoreCase) ||
-        scheme.Equals("data", StringComparison.OrdinalIgnoreCase))
-        return true;
-
-    var path = source.Uri.AbsolutePath;
-    return path.EndsWith("/whep", StringComparison.OrdinalIgnoreCase) ||
-           path.EndsWith("/whip", StringComparison.OrdinalIgnoreCase) ||
-           path.EndsWith("/api/ws", StringComparison.OrdinalIgnoreCase) ||
-           path.EndsWith("/stream.html", StringComparison.OrdinalIgnoreCase);
-}
 ```
 
 ### 6.2 多视图共享同一物理流（`MediaSessionSharingMode.Shared`）
@@ -443,7 +427,7 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
 
 ### 7.2 WPF（`FrameFlux.Wpf.MediaView`）
 
-`MediaView` 继承自 `Grid`，直接在 `<ff:MediaView>...</ff:MediaView>` 内放置的子元素即为视频上方浮层：
+`MediaView` 继承自 `Grid`，其内部渲染表面宿主与公开的 `Children` 视觉隔离（调用 `MediaView.Children.Clear()` 不会破坏内部视频渲染器）。既可以直接在 `<ff:MediaView>...</ff:MediaView>` 内放置子元素，也可以使用与 Avalonia 对称的 `Overlay` 依赖属性：
 
 ```xml
 <Window x:Class="MyApp.MainWindow"
@@ -467,10 +451,10 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
 ```
 
 **常用属性、事件与方法**：
-- 依赖属性：`Source`、`OpenOptions`、`PresentationMode`、`PlayerFactory`（**必填**）、`AutoPlay`（默认 `true`）、`KeepPlaybackAlive`（默认 `false`，控件卸载时自动停止）、`Volume`（`0..1`，双向绑定）、`IsMuted`（双向绑定）、`Stretch`（默认 `Uniform`）。
-- 只读状态属性：`State`、`LastError`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`、`PresentationDiagnostics`；CLR 属性：`Position`、`Duration`、`Capabilities`、`PlaybackRate`。
+- 依赖属性：`Source`、`OpenOptions`、`PresentationMode`、`PlayerFactory`（支持在 `Source` 之后通过绑定延迟注入，就绪后自动触发 `AutoPlay`）、`AutoPlay`（默认 `true`）、`KeepPlaybackAlive`（默认 `false`，控件卸载时自动停止）、`Volume`（`0..1`，自动钳位，双向绑定）、`IsMuted`（双向绑定）、`PlaybackRate`（`0.25..4.0`，双向绑定）、`Stretch`（默认 `Uniform`）、`Overlay`。
+- 只读可绑定依赖属性：`State`、`LastError`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`、`EffectivePresentationMode`、`PresentationDiagnostics`。
 - 事件：`PlaybackStateChanged`、`PlaybackError`（均自动切回 UI 线程）、`FrameReceived`（各订阅方异常隔离）。
-- 方法：`StartAsync`、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法）。
+- 方法：`StartAsync`、`StopAsync`、`PauseAsync`、`ResumeAsync`、`SeekAsync`、`CaptureSnapshotAsync`、`DisposeAsync`（须在 UI 线程调用生命周期方法；显式 `StartAsync` / `StopAsync` 会自动取消挂起的异步重启）。
 
 ### 7.3 Avalonia（`FrameFlux.Avalonia.MediaView`）
 
@@ -495,7 +479,7 @@ public static AppBuilder BuildAvaloniaApp() =>
 
 #### AXAML 浮层用法（注意使用 `Overlay` 属性）
 
-与 WPF 不同，Avalonia `MediaView` 继承自 `Control`，请通过显式 `Overlay` 属性放置上层控件：
+与 WPF 不同，Avalonia `MediaView` 继承自 `Control`，请通过显式 `Overlay` 属性放置上层控件；支持 `Background` 背景画刷，并提供与 WPF 一致的可绑定属性（`PlaybackRate`、`Position`、`Duration`、`Capabilities`、`Diagnostics`、`State`、`LastError`、`EffectivePresentationMode`、`PresentationDiagnostics`、`IsHardwareVideoDecodingActive`、`VideoDecoderDiagnostics`）：
 
 ```xml
 <UserControl xmlns="https://github.com/avaloniaui"
@@ -561,7 +545,7 @@ await player.PlayAsync();
 MediaSnapshot? snapshot = await player.CaptureSnapshotAsync();
 ```
 
-> **快照与零回读说明**：对于 `FfmpegMediaPlayer`，若 `SnapshotPolicy == Disabled` 则保持完全零回读，`CaptureSnapshotAsync()` 不会返回帧；开启 `KeepLatestFrame` 后可获取最新 BGRA 快照（注：在 `FfmpegMediaPlayer` 直接绑 `D3D11Texture` 专用输出时，为保障零回读不会公开快照能力，需使用 `SoftwareBitmap` / `GpuComposition` 或订阅 CPU 路径）。`CaptureMediaPlayer` 支持按需抓取下一帧快照（最长等待 500ms）。
+> **快照与零回读说明**：三大引擎在硬件纹理直出路径下均保持正常播放零 CPU 回读，并支持按需抓取单帧快照：对于 `FfmpegMediaPlayer`，若 `SnapshotPolicy == Disabled` 则不公开快照能力；设为 `KeepLatestFrame` 时，CPU 输出缓存最新帧，硬件纹理输出（`D3D11Texture` / `DmaBuf`）在调用 `CaptureSnapshotAsync()` 时按需从下一帧抓取单张 BGRA32 快照（最长等待 500ms）。`WebRtcMediaPlayer` 与 `CaptureMediaPlayer` 同样支持在硬件纹理输出下按需抓取下一帧快照（最长等待 500ms）。
 
 ### 8.2 自定义扩展接口一览
 

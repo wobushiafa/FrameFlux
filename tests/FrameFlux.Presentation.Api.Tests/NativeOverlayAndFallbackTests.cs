@@ -621,7 +621,7 @@ public sealed class NativeOverlayAndFallbackTests
         });
     }
 
-    private static void RunOnWpfStaThread(Action action)
+    internal static void RunOnWpfStaThread(Action action)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -648,7 +648,7 @@ public sealed class NativeOverlayAndFallbackTests
         }
     }
 
-    private static void PumpWpfDispatcher()
+    internal static void PumpWpfDispatcher()
     {
         var frame = new System.Windows.Threading.DispatcherFrame();
         System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
@@ -657,7 +657,7 @@ public sealed class NativeOverlayAndFallbackTests
         System.Windows.Threading.Dispatcher.PushFrame(frame);
     }
 
-    private static void PumpAvaloniaDispatcher()
+    internal static void PumpAvaloniaDispatcher()
     {
         Dispatcher.UIThread.RunJobs(DispatcherPriority.Background);
         Thread.Sleep(30);
@@ -696,6 +696,8 @@ public sealed class NativeOverlayAndFallbackTests
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
     private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    internal static void RunOnAvaloniaUiThread(Action action) => AvaloniaTestSession.Run(action);
 
     private static class AvaloniaTestSession
     {
