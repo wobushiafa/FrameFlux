@@ -10,5 +10,7 @@
            Text="Run eng/prepare-native-sources.ps1 before packing native assets; corresponding FFmpeg source is required." />
     <Error Condition="'$(PackageId)' == 'FrameFlux.FFmpeg.NativeAssets.Android' and !Exists('$(MSBuildThisFileDirectory)..\..\artifacts\sources\ffmpeg-kit-next-9.0.0.tar.gz')"
            Text="Run eng/prepare-native-sources.ps1 before packing Android native assets; corresponding build scripts are required." />
+    <Error Condition="'$(PackageId)' == 'FrameFlux.FFmpeg.NativeAssets.Android' and !Exists('$(MSBuildThisFileDirectory)..\..\artifacts\sources\openssl-3.5.7.tar.gz')"
+           Text="Run eng/prepare-native-sources.ps1 before packing Android native assets; corresponding OpenSSL source is required." />
   </Target>
 </Project>

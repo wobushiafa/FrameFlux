@@ -12,3 +12,10 @@ index 341405b..1345047 100755
 @@ -3 +3 @@
 -$(android_ndk_cmake) || return 1
 +$(android_ndk_cmake) -DBUILD_TESTING=OFF || return 1
+diff --git a/scripts/android/openssl.sh b/scripts/android/openssl.sh
+index 0000000..1111111 100755
+--- a/scripts/android/openssl.sh
++++ b/scripts/android/openssl.sh
+@@ -24 +24 @@ make distclean 2>/dev/null 1>/dev/null
+-if [[ ! -f "${BASEDIR}"/src/"${LIB_NAME}"/configure ]] || [[ ${RECONF_openssl} -eq 1 ]]; then
++if [[ ! -f "${BASEDIR}"/src/"${LIB_NAME}"/Configure ]] || [[ ${RECONF_openssl} -eq 1 ]]; then

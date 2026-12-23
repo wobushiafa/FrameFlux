@@ -26,11 +26,13 @@ not mean these builds enable FFmpeg's GPL-only components.
   ARM32 using Ubuntu 22.04 `arm-linux-gnueabihf` GCC 11.4).
 - Android arm64/x64/arm/x86: NDK 27.3.13750724, API 24, FFmpegKitNext 9.0.0
   build scripts at commit 5e51b2da4c3593c0f2f9b49f53eeb497d93e39d3 with the
-  included local patch. Corresponding FFmpegKitNext scripts and cpu_features
-  0.11.0 source are included. The static ndk_compat component is Apache 2.0
-  licensed; its license is included. Packaged 64-bit ELF LOAD segments
-  (`arm64-v8a` and `x86_64`) meet 16 KB alignment; 32-bit ABIs (`armeabi-v7a`
-  NEON and `x86`) use standard 4 KB alignment.
+  included local patch, static OpenSSL 3.5.7 (`--enable-openssl`) and Android
+  system `libz.so` (`--enable-zlib`). Corresponding FFmpegKitNext scripts,
+  cpu_features 0.11.0 source, and OpenSSL 3.5.7 source are included. Both the
+  static ndk_compat component and OpenSSL 3.5.7 are Apache 2.0 licensed; their
+  licenses are included. Packaged 64-bit ELF LOAD segments (`arm64-v8a` and
+  `x86_64`) meet 16 KB alignment; 32-bit ABIs (`armeabi-v7a` NEON and `x86`)
+  use standard 4 KB alignment.
 
 See native/licenses/FFMPEG-SOURCE.txt, native/build, and the package's source
 and source-build directories for exact configurations and checksums. Runtime

@@ -2,13 +2,16 @@ FFmpeg 9.0.1 native libraries built with FFmpegKitNext 9.0.0 and direct FFmpeg D
 Build repository: https://github.com/arthenica/ffmpeg-kit-next
 Local build source commit: 5e51b2da4c3593c0f2f9b49f53eeb497d93e39d3
 FFmpeg source tag: n9.0.1 from https://github.com/arthenica/FFmpeg (commit bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa)
-Android build: NDK 27.3.13750724, API 24.
+Android build: NDK 27.3.13750724, API 24, with static OpenSSL 3.5.7 (Apache 2.0)
+and Android system zlib (`libz.so`) for HTTPS/TLS/RTSPS support.
 Android package ABIs: arm64-v8a and x86_64 (16 KB ELF LOAD alignment), plus
 armeabi-v7a NEON (android-arm) and x86 (android-x86) with standard 4 KB alignment.
 It includes six directly loaded FFmpeg shared libraries per ABI, without FFmpegKit,
 avdevice, or libc++_shared.so. Build records are in source-build/android.
 The static ndk_compat component uses arthenica/cpu_features v0.11.0,
 commit 81d13c49649f0714dd41fb56bb246398b6584085, under Apache 2.0.
+The statically linked OpenSSL component uses arthenica/openssl tag openssl-3.5.7
+under the Apache License 2.0 (OPENSSL-LICENSE.txt).
 Linux ARM64 build: FFmpeg source tag n9.0.1 (commit bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa),
 cross-compiled with aarch64-linux-gnu GCC 15 and the Debian
 libc6-arm64-cross/libc6-dev-arm64-cross 2.36-8cross1 sysroot.
@@ -20,11 +23,12 @@ hardware acceleration enabled.
 The Android builder has local changes recorded in FFMPEG-KIT-NEXT-LOCAL.patch. Apply with git apply --unidiff-zero.
 The included FFmpeg libraries are LGPLv3. FFmpegKitNext uses --enable-version3 and does not enable --enable-gpl by default.
 Every native package includes the corresponding FFmpeg source archive under source.
-The Android package also includes FFmpegKitNext and cpu_features source archives,
-build scripts, local patches, and the cpu_features Apache 2.0 license.
+The Android package also includes FFmpegKitNext, cpu_features, and OpenSSL 3.5.7
+source archives, build scripts, local patches, and Apache 2.0 licenses.
 FFmpeg archive SHA256: fb1931fd4eb29297ee1c1017a24f800c4d8fbea35b4f2aaeb28308a48a9149b4.
 FFmpegKitNext archive SHA256: 4eb50b840334b22e72b3d02fa72c9b39cf014372bae163896e8bdab9cc0e4b7d.
 cpu_features archive SHA256: ab2463f2d38fcaff1ce806be8e4c91333449931f5e02009d543b2569a3fa471a.
+OpenSSL 3.5.7 archive SHA256: d71a811bfbd9153d7b30cbe476263302ee4b04a9a47ffea6e6a782326805c93f.
 
 Linux x64 build: FFmpeg n9.0.1 directly from the included source archive,
 without FFmpegKit. Ubuntu 22.04, GCC 11.4, NASM 2.15.05, glibc baseline 2.35.

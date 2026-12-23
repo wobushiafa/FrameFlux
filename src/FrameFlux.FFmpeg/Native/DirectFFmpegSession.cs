@@ -143,11 +143,18 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             var hasUri = Uri.TryCreate(url, UriKind.Absolute, out var uri);
             var isHls = hasUri && uri is not null && FfmpegSource.IsHls(uri);
             var isHttpMedia = hasUri && uri is not null && FfmpegSource.IsHttpMedia(uri);
+            var androidCaBundlePath = AndroidTlsTrustStore.EnsureConfigured();
             if (hasUri && uri is not null &&
                 uri.Scheme is "rtsp" or "rtsps")
             {
-                SetDictionary(ref dictionary, "rtsp_transport",
-                    Marshal.PtrToStringUTF8(options.Transport) ?? "tcp");
+                var transport = Marshal.PtrToStringUTF8(options.Transport) ?? "tcp";
+                SetDictionary(ref dictionary, "rtsp_transport", transport);
+                if (!string.IsNullOrWhiteSpace(androidCaBundlePath) &&
+                    (uri.Scheme is "rtsps" ||
+                     string.Equals(transport, "https", StringComparison.OrdinalIgnoreCase)))
+                {
+                    SetDictionary(ref dictionary, "ca_file", androidCaBundlePath);
+                }
             }
             if (hasUri && uri is not null &&
                 uri.Scheme is "http" or "https")
@@ -156,6 +163,11 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
                 SetDictionary(ref dictionary, "reconnect", "1");
                 SetDictionary(ref dictionary, "reconnect_streamed", "1");
                 SetDictionary(ref dictionary, "reconnect_delay_max", "5");
+                if (!string.IsNullOrWhiteSpace(androidCaBundlePath) &&
+                    uri.Scheme is "https")
+                {
+                    SetDictionary(ref dictionary, "ca_file", androidCaBundlePath);
+                }
             }
             SetTimeout(ref dictionary, "timeout", options.OpenTimeoutMilliseconds);
             SetTimeout(ref dictionary, "rw_timeout", options.ReadTimeoutMilliseconds);
