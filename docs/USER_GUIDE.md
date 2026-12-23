@@ -546,15 +546,15 @@ dotnet publish examples/FrameFlux.Demo.Avalonia.Desktop -c Release -p:EnableNati
 
 不同业务对硬件隔离、画质与显存密度的诉求完全不同。FrameFlux 通过 `MediaVideoOptions.HardwareMemoryProfile` 提供三档开箱即用预设，并允许按需单独覆写 `HardwareDeviceSharing`、`CompositionScalingMode`、`ExtraHardwareFrames` 与 `MaximumWidth/MaximumHeight`：
 
-| 档位（`HardwareMemoryProfile`） | 硬件设备共享（`HardwareDeviceSharing`） | FFmpeg 额外硬件帧（`ExtraHardwareFrames`） | Windows 中间纹理缩放（`CompositionScalingMode`） | Windows Scratch 纹理 / Capture 切片数 | 适用场景 |
+| 档位（`HardwareMemoryProfile`） | 硬件设备共享（`HardwareDeviceSharing`） | 硬件解码 DPB 表面池（`get_format` 自适应 / `ExtraHardwareFrames`） | Windows 中间纹理缩放（`CompositionScalingMode`） | Windows 渲染管线 / Capture 切片数 | 适用场景 |
 | --- | --- | --- | --- | --- | --- |
-| **`Balanced`**（默认，零改动兼容） | `Shared`（共享设备，含故障自动淘汰重建） | Dedicated: `3`<br>Shared: `8` | `SourceResolution`（遵循 `MaximumWidth/Height`） | 设备级共享 Scratch / `6` 切片 | 通用默认、中小路数播放 |
-| **`HighQuality`** | `Shared`（默认共享，避免误选导致多路设备暴涨；如需彻底故障隔离可显式设为 `Dedicated`） | `8` | `SourceResolution`（遵循 `MaximumWidth/Height`） | 独立 Scratch / `12` 切片 | 高码率 4K/HDR 点播、充裕缓冲余量与零跨路 Scratch 争用 |
-| **`LowMemory`** | `Shared`（共享设备） | Dedicated: `2`<br>Shared: `4` | `ViewportAdaptive`（128px 物理像素分桶 + 放大即时/缩小 300ms 防抖） | 设备级共享 Scratch / `4` 切片 | 9/16/32 路监控墙、低显存核显/工业多相机 |
+| **`Balanced`**（默认，零改动兼容） | `Shared`（共享设备，含故障自动淘汰重建） | 按 SPS 实际 `refs`/`has_b_frames` 安全缩池（下限 `10`，IPPP 流由 20+ 张降至 `10` 张；Dedicated `extra=3` / Shared `extra=8`） | `SourceResolution`（遵循 `MaximumWidth/Height`） | 零 VEBOX 共享 3D Shader（非 SRV 回退共享 VideoProcessor + 共享 Scratch）/ `6` 切片 | 通用默认、中小路数播放 |
+| **`HighQuality`** | `Shared`（默认共享，避免误选导致多路设备暴涨；如需彻底故障隔离可显式设为 `Dedicated`） | 保留 FFmpeg 完整保守 DPB（不做缩池，`extra=8`），仍启用 `BindFlags.ShaderResource` | `SourceResolution`（遵循 `MaximumWidth/Height`） | 零 VEBOX 共享 3D Shader（回退路径采用独立 Scratch）/ `12` 切片 | 高码率 4K/HDR 点播、非标准高 ref 片源与充裕缓冲余量 |
+| **`LowMemory`** | `Shared`（共享设备） | 按 SPS 实际 `refs`/`has_b_frames` 紧凑缩池（下限 `6`，监控/WebRTC IPPP 流降至 `6~7` 张；Dedicated `extra=2` / Shared `extra=4`） | `ViewportAdaptive`（128px 物理像素分桶 + 放大即时/缩小 300ms 防抖） | 零 VEBOX 共享 3D Shader（非 SRV 回退共享 VideoProcessor + 共享 Scratch）/ `4` 切片 | 9/16/32 路监控墙、低显存核显/工业多相机 |
 
 #### 示例 A：单路高清点播播放器
 
-> 注：`Balanced` 与 `HighQuality` 在 1:1 / 源分辨率下像素画质完全一致，区别仅在于缓冲余量与独立 Scratch 纹理；如需单路彻底隔离硬件设备，可额外显式指定 `HardwareDeviceSharing = MediaHardwareDeviceSharing.Dedicated`。
+> 注：`Balanced` 与 `HighQuality` 在 1:1 / 源分辨率下像素画质完全一致，两者默认均走零 VEBOX 共享 3D Pixel Shader；区别仅在于 `HighQuality` 保留 FFmpeg 完整保守 DPB 与更充裕的缓冲余量。如需单路彻底隔离硬件设备，可额外显式指定 `HardwareDeviceSharing = MediaHardwareDeviceSharing.Dedicated`。
 
 ```csharp
 Player.OpenOptions = new MediaOpenOptions
@@ -591,10 +591,12 @@ var wallOptions = new MediaOpenOptions
 
 #### 跨平台多路监控实践要点
 
-- **Windows（WPF / Avalonia）**：`LowMemory` 自动启用共享 `ID3D11Device`（FFmpeg / WebRTC / Capture）、设备级共享 Scratch 纹理以及 `ViewportAdaptive` 硬件缩放，使 4×4 小分屏无需常驻全分辨率多份 BGRA/D3D9 纹理；双击放大单路时会立即切至全分辨率，切回分屏 300ms 后自动缩容回收显存。
+- **Windows（WPF / Avalonia）**：
+  - 全档位默认使用设备级共享 3D-Engine Pixel Shader（`NV12`/`P010`/`BGRA` → `BGRA`，含边缘防绿边 Clamp 与 >2x 降采样 4-tap 抗锯齿），绕开 Intel 核显每路独立 `ID3D11VideoProcessor` 的 VEBOX 堆并省去中间 BGRA 纹理拷贝；老旧驱动或非 SRV 纹理自动回退至同设备共享的单一 `ID3D11VideoProcessor`。
+  - `LowMemory` 同步启用共享 `ID3D11Device`（FFmpeg / WebRTC / Capture）、SPS 自适应紧凑 DPB（IPPP 1080p 单路从 ~75 MB 降至 ~20 MB）以及 `ViewportAdaptive` 硬件缩放；双击放大单路时会立即切至全分辨率，切回分屏 300ms 后自动缩容回收显存。
 - **Linux（Avalonia Linux）**：`GpuComposition`（VAAPI DMA-BUF + EGL/OpenGL）天然按控件视口 FBO 渲染且无全分辨率 BGRA 中间纹理；`FFmpeg` VAAPI 同样遵循 `HardwareDeviceSharing` 共享 `VADisplay`，`NativeSurface`（X11/EGL）在 `Balanced`/`LowMemory` 下自动共享单一 X11 `Display` 与 `EGLContext`。
 - **Android（Avalonia Android）**：`GpuComposition`（MediaCodec + `SurfaceTexture` OES）共享单一 GLES 上下文且无中间 BGRA 纹理；多路并发路数主要受限于芯片硬件 `MediaCodec` 实例上限（常见 4~16 路），超限时在 `HardwarePreferred` 下自动回退软解。
-- **主/子码流与 DPB 边界**：为兼容任意高参考帧 / B 帧码流并保持跨 FFmpeg 7/8/9 ABI 稳定，框架保留编解码器安全 DPB 池；在 16~32+ 路极高密监控墙下，建议**分屏态拉摄像头子码流（D1/720p），双击全屏再切换主码流（1080p/4K）**，并与 `FfmpegMediaPlayerFactoryOptions.MaximumConcurrentOpenOperations` 配合平滑开流峰值。
+- **非标码流自愈与主/子码流建议**：自适应 DPB 会同时结合 SPS 的 `refs` 与 `has_b_frames`（不破坏 HEVC/B 帧流），并在运行时对 FFmpeg 7/8/9 `AVHWFramesContext` 布局做双重自校验；若遇极少数违规编码器谎报 SPS 触发 `ENOMEM`，解码器会自动扩回 FFmpeg 完整保守池并重放数据包。在 32+ 路极高密监控墙下，仍建议**分屏态优先拉摄像头子码流（D1/720p），双击全屏再切换主码流（1080p/4K）**，并配合 `FfmpegMediaPlayerFactoryOptions.MaximumConcurrentOpenOperations` 平滑开流峰值。
 
 ---
 

@@ -2,6 +2,20 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [0.3.2] - 2026-12-23
+
+### 优化与新增
+
+- **Windows 零 VEBOX 3D-Engine Pixel Shader 与设备级共享 `ID3D11VideoProcessor` 兜底（`FrameFlux.Rendering.Windows`）**：
+  - 新增按 `ID3D11Device` 引用计数共享的 `WindowsD3D11ShaderRenderer`（内嵌预编译 SM4.0 DXBC 字节码，零新依赖、兼容 NativeAOT，全设备总开销 < 64 KB），在 `GpuComposition`（`WindowsD3D11CompositionTexture`）与 `NativeSurface`（`WindowsD3D11Presenter`）主路径中直接通过 3D 引擎完成 `NV12` / `P010` / `BGRA` → `BGRA` 转换与硬件缩放（内置对齐边缘半像素 UV Clamp 防绿边渗色、BT.709/BT.601 色彩矩阵与 >2x 降采样 4-tap 抗锯齿过滤）。
+  - 彻底绕开 Intel 核显每路独立 `ID3D11VideoProcessor` 产生的 VEBOX 驱动巨型实例堆，并同步省去中间 BGRA Staging 纹理与二次全帧拷贝。
+  - 新增 `WindowsD3D11SharedVideoProcessorPool`，当遇到未带 `BindFlags.ShaderResource` 的纹理或非常规像素格式时自动回退至同设备共享的单一 `ID3D11VideoProcessor`（严格驱动下再按需回退尺寸匹配实例），确保全硬件兼容性。
+- **FFmpeg 与 WebRTC 自校验 `AVHWFramesContext`（`BindFlags.ShaderResource` + SPS 自适应 DPB 池 + 越界自愈）**：
+  - 在 `FrameFlux.FFmpeg`（`HardwareDecoderContext` / `DirectFfmpegSession`）与 `FrameFlux.WebRtc`（`FfmpegWebRtcVideoDecoder`）的 `get_format` 回调中引入官方 `avcodec_get_hw_frames_parameters` + `av_hwframe_ctx_init`，通过 `AVBufferRef.size`（精确区分 FFmpeg 8/9 的 80 字节与 FFmpeg 7 的 88 字节）与字段双重自校验安全配置硬件表面池（未知 ABI 自动无感退回 FFmpeg 默认路径）。
+  - 为 D3D11VA 解码纹理自动启用 `D3D11_BIND_SHADER_RESOURCE`（极老驱动失败自动去位重试），与 `WindowsCaptureD3D11TexturePool` 的 NV12 `ShaderResource | Decoder` 协同直通零 VEBOX 3D Shader 渲染链路。
+  - 新增 `HardwareDecodeSurfacePoolPolicy`，根据码流 SPS 实际 `refs` 与 `has_b_frames` 按档位动态打破 FFmpeg 20+ 张表面下限：`HighQuality` 保留完整保守 DPB；`Balanced`（默认）下监控/WebRTC IPPP 流自动降至 10 张；`LowMemory` 下 IPPP 流降至 6~7 张，而高参考帧 / HEVC 深 B 帧流与无 SPS 元数据的码流（如 VP9/AV1）仍按实际需求完整保留。
+  - 新增违规码流自愈安全网：当极少数非标编码器谎报 SPS 导致触发 `ENOMEM`（`Static surface pool size exceeded`）时，自动将当前会话扩回 FFmpeg 完整保守池并无缝重放数据包。
+
 ## [0.3.1] - 2026-12-23
 
 ### 新增

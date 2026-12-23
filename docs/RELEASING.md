@@ -1,7 +1,7 @@
 # FrameFlux 发布指南
 
 FrameFlux 采用 **托管包与原生 FFmpeg 资产包解耦发布** 策略：
-- **12 个托管 NuGet 包**（MIT 许可）：跟随主版本号（如 `0.3.1`）发布，并附带 `.snupkg` 符号包。
+- **12 个托管 NuGet 包**（MIT 许可）：跟随主版本号（如 `0.3.2`）发布，并附带 `.snupkg` 符号包。
 - **3 个可选原生 FFmpeg 资产包**（`FrameFlux.FFmpeg.NativeAssets.*`，LGPL-3.0-or-later 许可）：仅在升级 FFmpeg 版本、增减 RID 或调整编译参数时独立发布；托管包小版本迭代无需重复发布体积庞大的原生资产包。
 
 ## 校验与打包
@@ -14,7 +14,7 @@ dotnet test tests/FrameFlux.Capture.Tests/FrameFlux.Capture.Tests.csproj -c Rele
 dotnet test tests/FrameFlux.FFmpeg.Tests/FrameFlux.FFmpeg.Tests.csproj -c Release
 dotnet test tests/FrameFlux.WebRtc.Tests/FrameFlux.WebRtc.Tests.csproj -c Release
 dotnet test tests/FrameFlux.Presentation.Api.Tests/FrameFlux.Presentation.Api.Tests.csproj -c Release
-./eng/pack-managed.ps1 -Version 0.3.1
+./eng/pack-managed.ps1 -Version 0.3.2
 python eng/verify-packages.py artifacts/packages/managed --mode managed
 ```
 
@@ -41,7 +41,7 @@ python eng/verify-packages.py artifacts/packages/native --mode native
 
 ## 正式发布触发方式（`.github/workflows/publish-nuget.yml`）
 
-1. **常规托管版本发布**：同步更新 `Directory.Build.props` 与 `CHANGELOG.md`，提交并推送 `main`，再推送 `v<version>` 标签（例如 `v0.3.1`）——工作流仅打包校验并发布 **12 个托管包 + 12 个符号包**（跳过 LFS 拉取与原生源码下载）。
+1. **常规托管版本发布**：同步更新 `Directory.Build.props` 与 `CHANGELOG.md`，提交并推送 `main`，再推送 `v<version>` 标签（例如 `v0.3.2`）——工作流仅打包校验并发布 **12 个托管包 + 12 个符号包**（跳过 LFS 拉取与原生源码下载）。
 2. **原生资产独立发布**：推送 `ffmpeg-v<version>` 标签（例如 `ffmpeg-v9.0.1`）——工作流拉取 Git LFS、准备源码归档，并仅打包校验与发布 **3 个原生 FFmpeg 包**。
 3. **手动触发**：在 GitHub Actions 的 `workflow_dispatch` 中可手动填写 `version` 并选择 `scope`（`managed` / `native` / `all`）。
 

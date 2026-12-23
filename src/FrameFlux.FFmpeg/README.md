@@ -40,7 +40,7 @@ await player.PlayAsync();
 ## 会话共享、解码策略与快照
 
 - **同源流共享（`SessionSharing`）**：默认 `Dedicated` 为每个播放器保持独立物理连接；显式设为 `Shared` 且复用同一个 `FfmpegMediaPlayerFactory` 实例时，媒体源与流相关配置一致的多个逻辑播放器将共享同一条物理拉流与解码会话（仅直播源支持），各自保有独立事件并可独立停止，待最后一个引用释放后才关闭底层连接与音频输出。
-- **视频解码策略与显存档位（`Video.DecodingPolicy` / `Video.HardwareMemoryProfile`）**：`DecodingPolicy` 控制软硬解选择（`Automatic` / `SoftwareOnly` / `HardwarePreferred` / `HardwareRequired`）；Windows D3D11VA 与 Linux VAAPI 默认按进程共享硬件设备池（带故障自动淘汰重试）并按档位动态分配 `extra_hw_frames`（`Balanced` / `HighQuality` / `LowMemory`，亦可显式设置 `HardwareDeviceSharing = Dedicated` 隔离每路设备）。呈现方式独立于 `MediaOpenOptions`，由 WPF / Avalonia 的 `MediaView.PresentationMode` 控制。
+- **视频解码策略与显存档位（`Video.DecodingPolicy` / `Video.HardwareMemoryProfile`）**：`DecodingPolicy` 控制软硬解选择（`Automatic` / `SoftwareOnly` / `HardwarePreferred` / `HardwareRequired`）；Windows D3D11VA 与 Linux VAAPI 默认按进程共享硬件设备池（带故障自动淘汰重试），在 `get_format` 中通过 `avcodec_get_hw_frames_parameters` 自校验按码流 SPS（`refs` + `has_b_frames`）动态裁剪硬件 DPB 表面池（`HighQuality` 保留完整保守池，`Balanced` / `LowMemory` 打破 20+ 张默认下限，遇非标流 `ENOMEM` 自动扩回完整池）并为 D3D11VA 启用 `D3D11_BIND_SHADER_RESOURCE` 直通零 VEBOX 3D Shader；亦可显式设置 `HardwareDeviceSharing = Dedicated` 或 `ExtraHardwareFrames`。呈现方式独立于 `MediaOpenOptions`，由 WPF / Avalonia 的 `MediaView.PresentationMode` 控制。
 - **快照与零重编码录制**：`Video.SnapshotPolicy` 支持 `Disabled`（零回读）、`OnDemand`（空闲零开销，调用 `CaptureSnapshotAsync` 时抓取单帧并支持内置 PNG/BMP 编码保存）与 `KeepLatestFrame`；支持通过 `StartRecordingAsync` / `StopRecordingAsync` 对流进行包级零重编码复写录制（MP4 / MKV / TS）。
 
 ## 音频输出与音画同步

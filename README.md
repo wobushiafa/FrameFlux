@@ -29,7 +29,7 @@
 | --- | --- |
 | **🎬 三引擎统一契约** | **FFmpeg**（本地文件、HTTP/HTTPS 点播、HLS、RTSP/RTSPS，兼容 FFmpeg 6/7/8/9 ABI）、**WebRTC**（WHEP、WHIP 推流、双向语音对讲、go2rtc WebSocket 含被动 ICE TCP、`webrtc://`、Direct SDP/JSON、Opus/G.711、自动重连与同源共享）、**本地 USB 采集**（Windows Media Foundation / 可选 WinUSB UVC + WASAPI，Linux V4L2 + DMA-BUF + ALSA）。 |
 | **🔀 统一路由与同源共享** | `FrameFlux.Abstractions` 内置 `RoutingMediaPlayerFactory` 让单个 `MediaView` 自动按 URI 分发到不同引擎；`MediaSessionSharingMode.Shared` 支持 FFmpeg、WebRTC 与 Capture 多视图共享同一物理流。 |
-| **🚀 全平台硬件零拷贝与显存分级** | **Windows**：D3D11VA / 共享 D3D11 设备池与 Scratch 纹理、视口分桶硬件缩放与 DXGI SwapChain；**Linux**：VAAPI / V4L2 DRM PRIME DMA-BUF + EGLImage 与共享 X11/EGL 上下文；**Android**：MediaCodec + `SurfaceTexture` 外部 OES 纹理（API 24+，64 位 16 KB 页对齐）；内置 `Balanced` / `HighQuality` / `LowMemory` 三档硬件显存策略，兼顾单路 4K 高清与多路监控墙；`NativeSurface` 桌面端支持透明跟随浮窗与优雅降级。 |
+| **🚀 全平台硬件零拷贝与显存分级** | **Windows**：D3D11VA / 共享 D3D11 设备池、SPS 自适应 DPB 表面池、零 VEBOX 3D Pixel Shader（共享 `ID3D11VideoProcessor` 兜底）、视口分桶硬件缩放与 DXGI SwapChain；**Linux**：VAAPI / V4L2 DRM PRIME DMA-BUF + EGLImage 与共享 X11/EGL 上下文；**Android**：MediaCodec + `SurfaceTexture` 外部 OES 纹理（API 24+，64 位 16 KB 页对齐）；内置 `Balanced` / `HighQuality` / `LowMemory` 三档硬件显存策略，兼顾单路 4K 高清与多路监控墙；`NativeSurface` 桌面端支持透明跟随浮窗与优雅降级。 |
 | **🎛️ 完整播放、录制与采集控制** | 1024 级异步预读队列、HTTP 起播/重缓冲（`Buffering`）、点播 `Completed` 语义与无缝循环（`IsLooping`）、0.25x~4.0x `atempo` 变速不变调、毫秒级 Seek、自动解析旋转角与水平镜像、三引擎流录制（FFmpeg/WebRTC 零重编码复写、Capture 按需编码）、自定义采集输出缩放与 USB 物理端口拓扑定位。 |
 | **📊 诊断与高度可扩展** | 实时暴露结构化 `MediaStreamInfo`、硬解状态、音画同步偏移、音频缓冲与重连统计、`ILoggerFactory` 与 OpenTelemetry 指标；开放 `FrameReceived` 逐帧抽帧、`MediaSnapshotPolicy.OnDemand` 零空闲开销按需快照（内置零依赖 PNG/BMP 编码）以及自定义 `IMediaVideoOutput` / `IMediaAudioOutput` / `IWebRtcVideoDecoder` / `IWebRtcAudioDecoder` / `IWebRtcAudioOutput` / `IWebRtcAudioInput` / `IWebRtcAudioEncoder`。 |
 
@@ -86,16 +86,16 @@ flowchart LR
 
 ## 📦 包选型与架构
 
-> **版本解耦策略**：12 个托管包随框架版本同步发布（当前 **`0.3.1`**，MIT 许可）；3 个可选原生 FFmpeg 资产包（`FrameFlux.FFmpeg.NativeAssets.*`，当前 **`0.2.1`**，FFmpeg 9.0.1，LGPL-3.0-or-later）仅在原生二进制升级或新增架构时独立发布，升级托管包无需重复下载原生库。
+> **版本解耦策略**：12 个托管包随框架版本同步发布（当前 **`0.3.2`**，MIT 许可）；3 个可选原生 FFmpeg 资产包（`FrameFlux.FFmpeg.NativeAssets.*`，当前 **`0.2.1`**，FFmpeg 9.0.1，LGPL-3.0-or-later）仅在原生二进制升级或新增架构时独立发布，升级托管包无需重复下载原生库。
 
 ### 按目标平台快速选包
 
-| 目标平台 | UI / 契约包（`0.3.1`） | 按需选择引擎包（`0.3.1`） | 平台渲染与原生 FFmpeg 包 |
+| 目标平台 | UI / 契约包（`0.3.2`） | 按需选择引擎包（`0.3.2`） | 平台渲染与原生 FFmpeg 包 |
 | --- | --- | --- | --- |
 | **WPF（Windows）** | `FrameFlux.Wpf` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | `FrameFlux.FFmpeg.NativeAssets.Windows`（`0.2.1`） |
-| **Avalonia（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（`0.3.1`）+ `NativeAssets.Windows`（`0.2.1`） |
-| **Avalonia（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（`0.3.1`）+ `NativeAssets.Linux`（`0.2.1`） |
-| **Avalonia（Android API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（`0.3.1`）+ `NativeAssets.Android`（`0.2.1`） |
+| **Avalonia（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（`0.3.2`）+ `NativeAssets.Windows`（`0.2.1`） |
+| **Avalonia（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（`0.3.2`）+ `NativeAssets.Linux`（`0.2.1`） |
+| **Avalonia（Android API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（`0.3.2`）+ `NativeAssets.Android`（`0.2.1`） |
 | **无 UI 后台 / 服务 / CLI** | `FrameFlux.Abstractions` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 按需引用对应平台 `NativeAssets.*`（仅用本地采集时无需 FFmpeg 包） |
 
 <details>
@@ -127,8 +127,8 @@ flowchart LR
 
 ```xml
 <!-- .csproj -->
-<PackageReference Include="FrameFlux.Wpf" Version="0.3.1" />
-<PackageReference Include="FrameFlux.FFmpeg" Version="0.3.1" />
+<PackageReference Include="FrameFlux.Wpf" Version="0.3.2" />
+<PackageReference Include="FrameFlux.FFmpeg" Version="0.3.2" />
 <PackageReference Include="FrameFlux.FFmpeg.NativeAssets.Windows" Version="0.2.1" />
 ```
 
