@@ -24,10 +24,19 @@ internal sealed class WindowsD3D11Presenter : IDisposable
     private readonly VideoProcessorStream[] _streams = new VideoProcessorStream[1];
     private IntPtr _window;
     private ID3D11Device? _device;
+    private ID3D11DeviceContext? _deviceContext;
     private ID3D11VideoDevice? _videoDevice;
     private ID3D11VideoContext? _videoContext;
     private WindowsD3D11DeviceSynchronizer? _deviceSynchronizer;
+    private WindowsD3D11ShaderRendererPool.Lease? _shaderRendererLease;
+    private WindowsD3D11ShaderSourceViews? _shaderSourceViews;
+    private ID3D11RenderTargetView? _backBufferRenderTargetView;
+    private bool _shaderUnavailableForSource;
+    private WindowsD3D11SharedVideoProcessorPool.Lease? _sharedVideoProcessorLease;
+    private ID3D11VideoProcessorEnumerator? _ownedEnumerator;
+    private ID3D11VideoProcessor? _ownedProcessor;
     private ID3D11Texture2D? _sourceTexture;
+    private Texture2DDescription _sourceDescription;
     private IntPtr _sourceTexturePointer;
     private IDXGISwapChain1? _swapChain;
     private ID3D11VideoProcessorEnumerator? _enumerator;
@@ -37,11 +46,12 @@ internal sealed class WindowsD3D11Presenter : IDisposable
     private int _sourceHeight;
     private int _outputWidth;
     private int _outputHeight;
-    private RawRect _lastSourceRect;
-    private RawRect _lastDestRect;
-    private RawRect _lastTargetRect;
-    private bool _rectsInitialized;
     private bool _disposed;
+
+    internal bool IsUsingShaderPipeline =>
+        _shaderRendererLease is not null &&
+        _shaderSourceViews is not null &&
+        _backBufferRenderTargetView is not null;
 
     internal IntPtr CreateWindow(IntPtr parent)
     {
@@ -91,50 +101,63 @@ internal sealed class WindowsD3D11Presenter : IDisposable
         var clampedOutputHeight = Math.Max(1, outputHeight);
         using (_deviceSynchronizer!.EnterScope())
         {
-            EnsurePipeline(
+            EnsureSwapChain(
                 sourceWidth,
                 sourceHeight,
                 clampedOutputWidth,
                 clampedOutputHeight);
 
-            var inputView = GetOrCreateInputView(texture, frame.ArraySlice);
-            var sourceRect = new RawRect(0, 0, sourceWidth, sourceHeight);
             var destinationRect = CalculateDestinationRect(
                 sourceWidth,
                 sourceHeight,
                 _outputWidth,
                 _outputHeight,
                 stretch);
-            var targetRect = new RawRect(0, 0, _outputWidth, _outputHeight);
 
-            if (!_rectsInitialized || !RectsEqual(_lastSourceRect, sourceRect))
+            var clearLetterbox =
+                destinationRect.Left > 0 ||
+                destinationRect.Top > 0 ||
+                destinationRect.Right < _outputWidth ||
+                destinationRect.Bottom < _outputHeight;
+            if (TryEnsureShaderPipeline(texture, frame.ArraySlice) &&
+                _shaderRendererLease!.Renderer.TryDraw(
+                    _deviceContext!,
+                    _shaderSourceViews!,
+                    _backBufferRenderTargetView!,
+                    sourceWidth,
+                    sourceHeight,
+                    destinationRect.Left,
+                    destinationRect.Top,
+                    destinationRect.Right - destinationRect.Left,
+                    destinationRect.Bottom - destinationRect.Top,
+                    frame.ArraySlice,
+                    clearTarget: clearLetterbox))
             {
+                // Primary zero-VEBOX path: drawn directly onto the SwapChain backbuffer on the 3D Engine.
+            }
+            else
+            {
+                EnsureVideoProcessorPipeline(sourceWidth, sourceHeight, _outputWidth, _outputHeight);
+                var inputView = GetOrCreateInputView(texture, frame.ArraySlice);
+                var sourceRect = new RawRect(0, 0, sourceWidth, sourceHeight);
+                var targetRect = new RawRect(0, 0, _outputWidth, _outputHeight);
+
                 _videoContext!.VideoProcessorSetStreamSourceRect(_processor!, 0, true, sourceRect);
-                _lastSourceRect = sourceRect;
-            }
-            if (!_rectsInitialized || !RectsEqual(_lastDestRect, destinationRect))
-            {
-                _videoContext!.VideoProcessorSetStreamDestRect(_processor!, 0, true, destinationRect);
-                _lastDestRect = destinationRect;
-            }
-            if (!_rectsInitialized || !RectsEqual(_lastTargetRect, targetRect))
-            {
-                _videoContext!.VideoProcessorSetOutputTargetRect(_processor!, true, targetRect);
-                _lastTargetRect = targetRect;
-            }
-            _rectsInitialized = true;
+                _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, destinationRect);
+                _videoContext.VideoProcessorSetOutputTargetRect(_processor!, true, targetRect);
 
-            _streams[0] = new VideoProcessorStream
-            {
-                Enable = true,
-                InputSurface = inputView
-            };
-            _videoContext!.VideoProcessorBlt(
-                _processor!,
-                _outputView!,
-                0,
-                1,
-                _streams).CheckError();
+                _streams[0] = new VideoProcessorStream
+                {
+                    Enable = true,
+                    InputSurface = inputView
+                };
+                _videoContext.VideoProcessorBlt(
+                    _processor!,
+                    _outputView!,
+                    0,
+                    1,
+                    _streams).CheckError();
+            }
         }
 
         _swapChain!.Present(0, PresentFlags.None).CheckError();
@@ -186,6 +209,9 @@ internal sealed class WindowsD3D11Presenter : IDisposable
                 using (_deviceSynchronizer!.EnterScope())
                 {
                     DisposeInputViews();
+                    _shaderSourceViews?.Dispose();
+                    _shaderSourceViews = null;
+                    _shaderUnavailableForSource = false;
                     _sourceTexture?.Dispose();
                 }
             }
@@ -193,16 +219,17 @@ internal sealed class WindowsD3D11Presenter : IDisposable
             {
                 DisposePipeline();
                 _device = sourceDevice.QueryInterface<ID3D11Device>();
-                _videoDevice = _device.QueryInterface<ID3D11VideoDevice>();
-                using var immediateContext = _device.ImmediateContext;
-                _videoContext = immediateContext.QueryInterface<ID3D11VideoContext>();
+                _deviceContext = _device.ImmediateContext;
+                _videoDevice = _device.QueryInterfaceOrNull<ID3D11VideoDevice>();
+                _videoContext = _deviceContext.QueryInterfaceOrNull<ID3D11VideoContext>();
                 _deviceSynchronizer = new WindowsD3D11DeviceSynchronizer(
                     _device,
-                    immediateContext);
+                    _deviceContext);
             }
 
             _sourceTexture = sourceTexture;
             _sourceTexturePointer = sourceTexturePointer;
+            _sourceDescription = sourceTexture.Description;
             return sourceTexture;
         }
         catch
@@ -211,6 +238,60 @@ internal sealed class WindowsD3D11Presenter : IDisposable
             DisposePipeline();
             throw;
         }
+    }
+
+    private bool TryEnsureShaderPipeline(ID3D11Texture2D sourceTexture, int arraySlice)
+    {
+        if (_shaderUnavailableForSource || _device is null || _swapChain is null)
+        {
+            return false;
+        }
+
+        if (!WindowsD3D11ShaderRenderer.CanRender(_sourceDescription))
+        {
+            _shaderUnavailableForSource = true;
+            return false;
+        }
+
+        if (_shaderRendererLease is null &&
+            !WindowsD3D11ShaderRendererPool.Shared.TryAcquire(_device, out _shaderRendererLease))
+        {
+            _shaderUnavailableForSource = true;
+            return false;
+        }
+
+        if (_shaderSourceViews is null &&
+            !WindowsD3D11ShaderRenderer.TryCreateSourceViews(
+                _device,
+                sourceTexture,
+                _sourceDescription,
+                arraySlice,
+                out _shaderSourceViews))
+        {
+            _shaderUnavailableForSource = true;
+            return false;
+        }
+
+        if (_backBufferRenderTargetView is null)
+        {
+            try
+            {
+                using var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
+                _backBufferRenderTargetView = _device.CreateRenderTargetView(backBuffer);
+            }
+            catch
+            {
+                _shaderUnavailableForSource = true;
+                return false;
+            }
+        }
+
+        if (_outputView is not null || _processor is not null)
+        {
+            DisposeVideoProcessorResources();
+        }
+
+        return true;
     }
 
     private ID3D11VideoProcessorInputView GetOrCreateInputView(
@@ -231,31 +312,47 @@ internal sealed class WindowsD3D11Presenter : IDisposable
                 ArraySlice = checked((uint)arraySlice)
             }
         };
-        _videoDevice!.CreateVideoProcessorInputView(
+        var createResult = _videoDevice!.CreateVideoProcessorInputView(
             texture,
             _enumerator!,
             inputDescription,
-            out inputView).CheckError();
+            out inputView);
+        if (createResult.Failure && _sharedVideoProcessorLease is not null)
+        {
+            RebuildDedicatedVideoProcessor(_sourceWidth, _sourceHeight, _outputWidth, _outputHeight);
+            _videoDevice.CreateVideoProcessorInputView(
+                texture,
+                _enumerator!,
+                inputDescription,
+                out inputView).CheckError();
+        }
+        else
+        {
+            createResult.CheckError();
+        }
+
         _inputViews.Add(arraySlice, inputView);
         return inputView;
     }
 
-    private void EnsurePipeline(
+    private void EnsureSwapChain(
         int sourceWidth,
         int sourceHeight,
         int outputWidth,
         int outputHeight)
     {
-        if (_swapChain is not null &&
-            _sourceWidth == sourceWidth &&
-            _sourceHeight == sourceHeight)
+        if (_swapChain is not null)
         {
+            _sourceWidth = sourceWidth;
+            _sourceHeight = sourceHeight;
             if (_outputWidth == outputWidth && _outputHeight == outputHeight)
             {
                 return;
             }
 
-            // Fast resize path: resize existing swapchain buffers without recreating swapchain or video processor.
+            // Fast resize path: release backbuffer views and resize swapchain buffers in place.
+            _backBufferRenderTargetView?.Dispose();
+            _backBufferRenderTargetView = null;
             _outputView?.Dispose();
             _outputView = null;
             _swapChain.ResizeBuffers(
@@ -266,8 +363,6 @@ internal sealed class WindowsD3D11Presenter : IDisposable
                 SwapChainFlags.None).CheckError();
             _outputWidth = outputWidth;
             _outputHeight = outputHeight;
-            _rectsInitialized = false;
-            CreateOutputView();
             return;
         }
 
@@ -276,7 +371,6 @@ internal sealed class WindowsD3D11Presenter : IDisposable
         _sourceHeight = sourceHeight;
         _outputWidth = outputWidth;
         _outputHeight = outputHeight;
-        _rectsInitialized = false;
 
         using var dxgiDevice = _device!.QueryInterface<IDXGIDevice>();
         dxgiDevice.GetAdapter(out var adapter).CheckError();
@@ -300,6 +394,52 @@ internal sealed class WindowsD3D11Presenter : IDisposable
                 null,
                 null);
         }
+    }
+
+    private void EnsureVideoProcessorPipeline(
+        int sourceWidth,
+        int sourceHeight,
+        int outputWidth,
+        int outputHeight)
+    {
+        if (_outputView is not null && _processor is not null && _enumerator is not null)
+        {
+            return;
+        }
+
+        var videoDevice = _videoDevice ??
+            throw new InvalidOperationException("D3D11 video device interface is unavailable.");
+        var videoContext = _videoContext ??
+            throw new InvalidOperationException("D3D11 video context interface is unavailable.");
+
+        if (_processor is null || _enumerator is null)
+        {
+            _sharedVideoProcessorLease = WindowsD3D11SharedVideoProcessorPool.Shared.Acquire(
+                _device!,
+                videoDevice,
+                videoContext,
+                sourceWidth,
+                sourceHeight,
+                outputWidth,
+                outputHeight);
+            _enumerator = _sharedVideoProcessorLease.Enumerator;
+            _processor = _sharedVideoProcessorLease.Processor;
+        }
+
+        CreateOutputView(videoDevice);
+    }
+
+    private void RebuildDedicatedVideoProcessor(
+        int sourceWidth,
+        int sourceHeight,
+        int outputWidth,
+        int outputHeight)
+    {
+        DisposeVideoProcessorResources();
+        var videoDevice = _videoDevice ??
+            throw new InvalidOperationException("D3D11 video device interface is unavailable.");
+        var videoContext = _videoContext ??
+            throw new InvalidOperationException("D3D11 video context interface is unavailable.");
 
         var content = new VideoProcessorContentDescription
         {
@@ -312,14 +452,16 @@ internal sealed class WindowsD3D11Presenter : IDisposable
             OutputHeight = (uint)outputHeight,
             Usage = VideoUsage.PlaybackNormal
         };
-        _videoDevice!.CreateVideoProcessorEnumerator(ref content, out _enumerator).CheckError();
-        _videoDevice.CreateVideoProcessor(_enumerator, 0, out _processor).CheckError();
-        _videoContext!.VideoProcessorSetStreamAutoProcessingMode(_processor, 0, false);
+        videoDevice.CreateVideoProcessorEnumerator(ref content, out _ownedEnumerator).CheckError();
+        videoDevice.CreateVideoProcessor(_ownedEnumerator, 0, out _ownedProcessor).CheckError();
+        videoContext.VideoProcessorSetStreamAutoProcessingMode(_ownedProcessor, 0, false);
+        _enumerator = _ownedEnumerator;
+        _processor = _ownedProcessor;
 
-        CreateOutputView();
+        CreateOutputView(videoDevice);
     }
 
-    private void CreateOutputView()
+    private void CreateOutputView(ID3D11VideoDevice videoDevice)
     {
         using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
         var outputDescription = new VideoProcessorOutputViewDescription
@@ -327,18 +469,19 @@ internal sealed class WindowsD3D11Presenter : IDisposable
             ViewDimension = VideoProcessorOutputViewDimension.Texture2D,
             Texture2D = new Texture2DVideoProcessorOutputView { MipSlice = 0 }
         };
-        _videoDevice!.CreateVideoProcessorOutputView(
+        var result = videoDevice.CreateVideoProcessorOutputView(
             backBuffer,
             _enumerator!,
             outputDescription,
-            out _outputView).CheckError();
-    }
+            out _outputView);
+        if (result.Failure && _sharedVideoProcessorLease is not null)
+        {
+            RebuildDedicatedVideoProcessor(_sourceWidth, _sourceHeight, _outputWidth, _outputHeight);
+            return;
+        }
 
-    private static bool RectsEqual(RawRect left, RawRect right) =>
-        left.Left == right.Left &&
-        left.Top == right.Top &&
-        left.Right == right.Right &&
-        left.Bottom == right.Bottom;
+        result.CheckError();
+    }
 
     private static RawRect CalculateDestinationRect(
         int sourceWidth,
@@ -378,28 +521,46 @@ internal sealed class WindowsD3D11Presenter : IDisposable
         _inputViews.Clear();
     }
 
-    private void DisposePresentationResources()
+    private void DisposeVideoProcessorResources()
     {
         DisposeInputViews();
         _outputView?.Dispose();
         _outputView = null;
-        _processor?.Dispose();
         _processor = null;
-        _enumerator?.Dispose();
         _enumerator = null;
+        _ownedProcessor?.Dispose();
+        _ownedProcessor = null;
+        _ownedEnumerator?.Dispose();
+        _ownedEnumerator = null;
+        _sharedVideoProcessorLease?.Dispose();
+        _sharedVideoProcessorLease = null;
+    }
+
+    private void DisposePresentationResources()
+    {
+        DisposeVideoProcessorResources();
+        _backBufferRenderTargetView?.Dispose();
+        _backBufferRenderTargetView = null;
         _swapChain?.Dispose();
         _swapChain = null;
-        _rectsInitialized = false;
     }
 
     private void DisposePipeline()
     {
         DisposePresentationResources();
+        _shaderSourceViews?.Dispose();
+        _shaderSourceViews = null;
+        _shaderUnavailableForSource = false;
+        _shaderRendererLease?.Dispose();
+        _shaderRendererLease = null;
         _sourceTexture?.Dispose();
         _sourceTexture = null;
+        _sourceDescription = default;
         _sourceTexturePointer = IntPtr.Zero;
         _videoContext?.Dispose();
         _videoContext = null;
+        _deviceContext?.Dispose();
+        _deviceContext = null;
         _videoDevice?.Dispose();
         _videoDevice = null;
         _deviceSynchronizer?.Dispose();

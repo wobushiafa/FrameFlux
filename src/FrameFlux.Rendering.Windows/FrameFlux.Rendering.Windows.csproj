@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>true</IsPackable>
     <PackageId>FrameFlux.Rendering.Windows</PackageId>
     <Description>Shared Windows D3D11 video presentation for FrameFlux UI controls.</Description>

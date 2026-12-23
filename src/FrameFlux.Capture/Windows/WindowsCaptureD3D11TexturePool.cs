@@ -716,7 +716,7 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             Format = Format.NV12,
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.Decoder,
+            BindFlags = BindFlags.ShaderResource | BindFlags.Decoder,
             CPUAccessFlags = CpuAccessFlags.None,
             MiscFlags = ResourceOptionFlags.None
         };
@@ -741,8 +741,16 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
         }
         catch
         {
-            desc.BindFlags = BindFlags.None;
-            _nv12TextureArray = _device!.CreateTexture2D(desc);
+            try
+            {
+                desc.BindFlags = BindFlags.Decoder;
+                _nv12TextureArray = _device!.CreateTexture2D(desc);
+            }
+            catch
+            {
+                desc.BindFlags = BindFlags.None;
+                _nv12TextureArray = _device!.CreateTexture2D(desc);
+            }
         }
 
         var ring = new ID3D11Texture2D[Nv12StagingRingCount];

@@ -31,6 +31,13 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
     private ID3D11VideoDevice? _videoDevice;
     private ID3D11VideoContext? _videoContext;
     private WindowsD3D11DeviceSynchronizer? _deviceSynchronizer;
+    private WindowsD3D11ShaderRendererPool.Lease? _shaderRendererLease;
+    private WindowsD3D11ShaderSourceViews? _shaderSourceViews;
+    private ID3D11RenderTargetView? _outputRenderTargetView;
+    private bool _shaderUnavailableForSource;
+    private WindowsD3D11SharedVideoProcessorPool.Lease? _sharedVideoProcessorLease;
+    private ID3D11VideoProcessorEnumerator? _ownedEnumerator;
+    private ID3D11VideoProcessor? _ownedProcessor;
     private ID3D11VideoProcessorEnumerator? _enumerator;
     private ID3D11VideoProcessor? _processor;
     private ID3D11Texture2D? _sourceTexture;
@@ -67,6 +74,13 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
     }
 
     internal IntPtr VideoOutputTexturePointer => _videoOutputTexture?.NativePointer ?? IntPtr.Zero;
+
+    internal IntPtr VideoProcessorPointer => _processor?.NativePointer ?? IntPtr.Zero;
+
+    internal bool IsUsingShaderPipeline =>
+        _shaderRendererLease is not null &&
+        _shaderSourceViews is not null &&
+        _outputRenderTargetView is not null;
 
     internal bool RequiresReset(
         int sourceWidth,
@@ -185,16 +199,38 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
                             new Vortice.Mathematics.Box(0, 0, 0, sourceWidth, sourceHeight, 1));
                     }
                 }
+                else if (TryEnsureShaderPipeline(sourceTexture, frame.ArraySlice) &&
+                         _shaderRendererLease!.Renderer.TryDraw(
+                             _deviceContext!,
+                             _shaderSourceViews!,
+                             _outputRenderTargetView!,
+                             sourceWidth,
+                             sourceHeight,
+                             0,
+                             0,
+                             outputWidth,
+                             outputHeight,
+                             frame.ArraySlice,
+                             clearTarget: false))
+                {
+                    // Primary zero-VEBOX path: drawn directly onto _outputTexture on the 3D Engine.
+                }
                 else
                 {
                     EnsureVideoProcessorPipeline(sourceWidth, sourceHeight, outputWidth, outputHeight);
                     var inputView = GetOrCreateInputView(sourceTexture, frame.ArraySlice);
+                    var sourceBounds = new RawRect(0, 0, sourceWidth, sourceHeight);
+                    var outputBounds = new RawRect(0, 0, outputWidth, outputHeight);
+                    _videoContext!.VideoProcessorSetStreamSourceRect(_processor!, 0, true, sourceBounds);
+                    _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, outputBounds);
+                    _videoContext.VideoProcessorSetOutputTargetRect(_processor!, true, outputBounds);
+
                     _streams[0] = new VideoProcessorStream
                     {
                         Enable = true,
                         InputSurface = inputView
                     };
-                    _videoContext!.VideoProcessorBlt(
+                    _videoContext.VideoProcessorBlt(
                         _processor!,
                         _outputView!,
                         0,
@@ -293,6 +329,9 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
                 using (_deviceSynchronizer!.EnterScope())
                 {
                     DisposeInputViews();
+                    _shaderSourceViews?.Dispose();
+                    _shaderSourceViews = null;
+                    _shaderUnavailableForSource = false;
                     _sourceTexture?.Dispose();
                 }
             }
@@ -321,6 +360,59 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
         }
     }
 
+    private bool TryEnsureShaderPipeline(ID3D11Texture2D sourceTexture, int arraySlice)
+    {
+        if (_shaderUnavailableForSource || _device is null || _outputTexture is null)
+        {
+            return false;
+        }
+
+        if (!WindowsD3D11ShaderRenderer.CanRender(_sourceDescription))
+        {
+            _shaderUnavailableForSource = true;
+            return false;
+        }
+
+        if (_shaderRendererLease is null &&
+            !WindowsD3D11ShaderRendererPool.Shared.TryAcquire(_device, out _shaderRendererLease))
+        {
+            _shaderUnavailableForSource = true;
+            return false;
+        }
+
+        if (_shaderSourceViews is null &&
+            !WindowsD3D11ShaderRenderer.TryCreateSourceViews(
+                _device,
+                sourceTexture,
+                _sourceDescription,
+                arraySlice,
+                out _shaderSourceViews))
+        {
+            _shaderUnavailableForSource = true;
+            return false;
+        }
+
+        if (_outputRenderTargetView is null)
+        {
+            try
+            {
+                _outputRenderTargetView = _device.CreateRenderTargetView(_outputTexture);
+            }
+            catch
+            {
+                _shaderUnavailableForSource = true;
+                return false;
+            }
+        }
+
+        if (_outputView is not null || _processor is not null)
+        {
+            DisposeVideoProcessorResources();
+        }
+
+        return true;
+    }
+
     private ID3D11VideoProcessorInputView GetOrCreateInputView(
         ID3D11Texture2D sourceTexture,
         int arraySlice)
@@ -339,11 +431,28 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
                 ArraySlice = checked((uint)arraySlice)
             }
         };
-        _videoDevice!.CreateVideoProcessorInputView(
+
+        var createResult = _videoDevice!.CreateVideoProcessorInputView(
             sourceTexture,
             _enumerator!,
             inputDescription,
-            out inputView).CheckError();
+            out inputView);
+        if (createResult.Failure && _sharedVideoProcessorLease is not null)
+        {
+            // Strict driver rejected an input texture against the shared enumerator's nominal dimensions;
+            // fall back cleanly to a size-matched dedicated processor for this stream.
+            RebuildDedicatedVideoProcessor(_sourceWidth, _sourceHeight, _width, _height);
+            _videoDevice.CreateVideoProcessorInputView(
+                sourceTexture,
+                _enumerator!,
+                inputDescription,
+                out inputView).CheckError();
+        }
+        else
+        {
+            createResult.CheckError();
+        }
+
         _inputViews.Add(arraySlice, inputView);
         return inputView;
     }
@@ -455,6 +564,34 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
         var videoContext = _videoContext ??
             throw new InvalidOperationException("D3D11 video context interface is unavailable.");
 
+        // Fallback path: share a single ID3D11VideoProcessor per ID3D11Device so fallback
+        // streams do not multiply Intel VEBOX driver heaps.
+        _sharedVideoProcessorLease = WindowsD3D11SharedVideoProcessorPool.Shared.Acquire(
+            _device!,
+            videoDevice,
+            videoContext,
+            sourceWidth,
+            sourceHeight,
+            outputWidth,
+            outputHeight);
+        _enumerator = _sharedVideoProcessorLease.Enumerator;
+        _processor = _sharedVideoProcessorLease.Processor;
+
+        AcquireStagingTextureAndOutputView(videoDevice, outputWidth, outputHeight);
+    }
+
+    private void RebuildDedicatedVideoProcessor(
+        int sourceWidth,
+        int sourceHeight,
+        int outputWidth,
+        int outputHeight)
+    {
+        DisposeVideoProcessorResources();
+        var videoDevice = _videoDevice ??
+            throw new InvalidOperationException("D3D11 video device interface is unavailable.");
+        var videoContext = _videoContext ??
+            throw new InvalidOperationException("D3D11 video context interface is unavailable.");
+
         var content = new VideoProcessorContentDescription
         {
             InputFrameFormat = VideoFrameFormat.Progressive,
@@ -466,32 +603,24 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
             OutputHeight = (uint)outputHeight,
             Usage = VideoUsage.PlaybackNormal
         };
-        videoDevice.CreateVideoProcessorEnumerator(ref content, out _enumerator).CheckError();
-        videoDevice.CreateVideoProcessor(_enumerator, 0, out _processor).CheckError();
-        videoContext.VideoProcessorSetStreamAutoProcessingMode(_processor, 0, false);
-        var sourceBounds = new RawRect(0, 0, sourceWidth, sourceHeight);
-        var outputBounds = new RawRect(0, 0, outputWidth, outputHeight);
-        videoContext.VideoProcessorSetStreamSourceRect(
-            _processor,
-            0,
-            true,
-            sourceBounds);
-        videoContext.VideoProcessorSetStreamDestRect(
-            _processor,
-            0,
-            true,
-            outputBounds);
-        videoContext.VideoProcessorSetOutputTargetRect(
-            _processor,
-            true,
-            outputBounds);
+        videoDevice.CreateVideoProcessorEnumerator(ref content, out _ownedEnumerator).CheckError();
+        videoDevice.CreateVideoProcessor(_ownedEnumerator, 0, out _ownedProcessor).CheckError();
+        videoContext.VideoProcessorSetStreamAutoProcessingMode(_ownedProcessor, 0, false);
+        _enumerator = _ownedEnumerator;
+        _processor = _ownedProcessor;
 
+        AcquireStagingTextureAndOutputView(videoDevice, outputWidth, outputHeight);
+    }
+
+    private void AcquireStagingTextureAndOutputView(
+        ID3D11VideoDevice videoDevice,
+        int outputWidth,
+        int outputHeight)
+    {
         // Stage VideoProcessorBlt through a private non-shared render target before
         // CopySubresourceRegion into the shared texture so multi-engine GPU drivers
         // (e.g. Intel Video Engine -> 3D Engine) complete the intra-device barrier
         // before KeyedMutex or shared-handle handoff to another D3D11/ANGLE/D3D9 device.
-        // When sharing staging textures across streams on the same D3D11 device, reuse a
-        // ref-counted per-(device, width, height) scratch texture instead of allocating one per stream.
         if (_shareStagingTexture)
         {
             _sharedVideoOutputLease = WindowsD3D11SharedStagingTexturePool.Shared.Acquire(
@@ -517,18 +646,24 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
             };
             _videoOutputTexture = _device!.CreateTexture2D(privateDescription);
         }
-        var targetTexture = _videoOutputTexture;
 
         var outputDescription = new VideoProcessorOutputViewDescription
         {
             ViewDimension = VideoProcessorOutputViewDimension.Texture2D,
             Texture2D = new Texture2DVideoProcessorOutputView { MipSlice = 0 }
         };
-        videoDevice.CreateVideoProcessorOutputView(
-            targetTexture,
-            _enumerator,
+        var outputResult = videoDevice.CreateVideoProcessorOutputView(
+            _videoOutputTexture,
+            _enumerator!,
             outputDescription,
-            out _outputView).CheckError();
+            out _outputView);
+        if (outputResult.Failure && _sharedVideoProcessorLease is not null)
+        {
+            RebuildDedicatedVideoProcessor(_sourceWidth, _sourceHeight, outputWidth, outputHeight);
+            return;
+        }
+
+        outputResult.CheckError();
     }
 
     private void WaitForGpuCompletion()
@@ -585,15 +720,22 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
             _videoOutputTexture?.Dispose();
             _videoOutputTexture = null;
         }
-        _processor?.Dispose();
+
         _processor = null;
-        _enumerator?.Dispose();
         _enumerator = null;
+        _ownedProcessor?.Dispose();
+        _ownedProcessor = null;
+        _ownedEnumerator?.Dispose();
+        _ownedEnumerator = null;
+        _sharedVideoProcessorLease?.Dispose();
+        _sharedVideoProcessorLease = null;
     }
 
     private void DisposePresentationResources()
     {
         DisposeVideoProcessorResources();
+        _outputRenderTargetView?.Dispose();
+        _outputRenderTargetView = null;
         _completionQuery?.Dispose();
         _completionQuery = null;
         _acquireSync = null;
@@ -607,6 +749,11 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
     private void DisposePipeline()
     {
         DisposePresentationResources();
+        _shaderSourceViews?.Dispose();
+        _shaderSourceViews = null;
+        _shaderUnavailableForSource = false;
+        _shaderRendererLease?.Dispose();
+        _shaderRendererLease = null;
         _sourceTexture?.Dispose();
         _sourceTexture = null;
         _sourceDescription = default;
