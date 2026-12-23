@@ -213,6 +213,48 @@ public sealed class WebRtcWaveInAudioInput : IWebRtcAudioInput
         return 0;
     }
 }
+#else
+/// <summary>
+/// Compatibility microphone capture for applications that construct the desktop input
+/// type on Android. Capture is routed to <see cref="WebRtcAudioRecordInput"/>.
+/// </summary>
+public sealed class WebRtcWaveInAudioInput : IWebRtcAudioInput
+{
+    private readonly WebRtcAudioRecordInput _input;
+
+    public WebRtcWaveInAudioInput(int sampleRate = 48000, int channels = 1, string? deviceId = null)
+    {
+        _ = deviceId;
+        _input = new WebRtcAudioRecordInput(sampleRate, channels);
+        _input.SamplesCaptured += OnSamplesCaptured;
+    }
+
+    public bool IsSupported => _input.IsSupported;
+
+    public int SampleRate => _input.SampleRate;
+
+    public int Channels => _input.Channels;
+
+    public bool IsCapturing => _input.IsCapturing;
+
+    public event EventHandler<ReadOnlyMemory<short>>? SamplesCaptured;
+
+    public void Start() => _input.Start();
+
+    public void Stop() => _input.Stop();
+
+    public void Dispose()
+    {
+        _input.SamplesCaptured -= OnSamplesCaptured;
+        _input.Dispose();
+    }
+
+    private void OnSamplesCaptured(object? sender, ReadOnlyMemory<short> samples)
+    {
+        SamplesCaptured?.Invoke(this, samples);
+    }
+}
+#endif
 
 /// <summary>
 /// Linux ALSA microphone capture via <c>libasound.so.2</c>.
@@ -417,7 +459,8 @@ public sealed class WebRtcAlsaAudioInput : IWebRtcAudioInput
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SndPcmPrepare(IntPtr pcm);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SndPcmClose(IntPtr pcm);
 }
-#else
+
+#if ANDROID
 /// <summary>
 /// Android microphone capture using <see cref="global::Android.Media.AudioRecord"/>.
 /// Acquires the microphone ONLY while <see cref="Start"/> is active and releases it immediately on <see cref="Stop"/>.
