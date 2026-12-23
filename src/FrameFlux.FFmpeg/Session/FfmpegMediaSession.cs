@@ -762,6 +762,7 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
                 Options.Video.ResolveHardwareDeviceSharing() != MediaHardwareDeviceSharing.Dedicated,
             ExtraHardwareFrames = Options.Video.ResolveExtraHardwareFrames(
                 _isSharedPhysicalSession ? MediaSessionSharingMode.Shared : Options.SessionSharing),
+            HardwareMemoryProfile = Options.Video.HardwareMemoryProfile,
             OpenTimeoutMilliseconds = ToMilliseconds(Options.Network.OpenTimeout),
             EndpointProbeTimeoutMilliseconds = ToMilliseconds(Options.Network.EndpointProbeTimeout),
             ReadTimeoutMilliseconds = ToMilliseconds(Options.Network.ReadTimeout),

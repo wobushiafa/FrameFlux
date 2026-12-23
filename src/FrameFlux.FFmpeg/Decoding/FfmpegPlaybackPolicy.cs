@@ -34,6 +34,7 @@ internal static class FfmpegPlaybackPolicy
             FrameDeliveryMode = options.FrameDeliveryMode,
             ShareHardwareDevice = options.ShareHardwareDevice,
             ExtraHardwareFrames = options.ExtraHardwareFrames,
+            HardwareMemoryProfile = options.HardwareMemoryProfile,
             Transport = options.Transport,
             OpenTimeoutMilliseconds = options.OpenTimeoutMilliseconds,
             EndpointProbeTimeoutMilliseconds = options.EndpointProbeTimeoutMilliseconds,

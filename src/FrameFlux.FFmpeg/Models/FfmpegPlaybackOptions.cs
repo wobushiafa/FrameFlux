@@ -10,6 +10,9 @@ internal sealed class FfmpegPlaybackOptions
     public bool ShareHardwareDevice { get; init; } = true;
 
     public int ExtraHardwareFrames { get; init; } = 3;
+
+    public MediaHardwareMemoryProfile HardwareMemoryProfile { get; init; } =
+        MediaHardwareMemoryProfile.Balanced;
     
     public System.IntPtr ExternalHwDevice { get; init; }
 

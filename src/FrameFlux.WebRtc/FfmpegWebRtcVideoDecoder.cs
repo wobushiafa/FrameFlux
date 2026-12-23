@@ -44,6 +44,9 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     private static AvBufferRef? _bufferRef;
     private static AvBufferUnref? _bufferUnref;
     private static AvHwFrameTransferData? _hwFrameTransferData;
+    private static AvCodecGetHwFramesParameters? _codecGetHwFramesParams;
+    private static AvHwFrameCtxInit? _hwFrameCtxInit;
+    private static AvOptFind? _optFind;
     private static AvOptSet? _optSet;
     private static AvOptSetInt? _optSetInt;
     private static readonly Action<IntPtr> ReleaseClonedFrameAction = static ptr =>
@@ -64,10 +67,14 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     private IntPtr _transferFrame;
     private int _currentHwPixelFormat = -1;
     private static readonly AvCodecGetFormat GetFormatHandler = SelectHardwareFormat;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, int> HardwareFormats = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, HardwareFormatState> HardwareFormats = new();
     private IntPtr _getFormatPointer;
     private VideoCodecsEnum? _currentCodec;
     private int _singleSnapshotRequested;
+    private volatile bool _wasAdaptivePoolTrimmed;
+    private volatile int _allocatedHardwarePoolSize;
+    private volatile bool _shaderResourceBindEnabled;
+    private bool _adaptiveDpbDisabled;
     private bool _disposed;
 
     internal event Action<MediaSnapshot>? OneShotSnapshotCaptured;
@@ -197,6 +204,14 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         }
     }
 
+    internal int AllocatedHardwarePoolSize => _allocatedHardwarePoolSize;
+
+    internal bool WasAdaptivePoolTrimmed => _wasAdaptivePoolTrimmed;
+
+    internal bool ShaderResourceBindEnabled => _shaderResourceBindEnabled;
+
+    internal bool AdaptiveDpbDisabled => _adaptiveDpbDisabled;
+
     public FfmpegWebRtcVideoDecoder()
     {
         if (IsSupported)
@@ -266,12 +281,29 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
                         }
                         sendResult = _sendPacket(_codecContext, _packet);
                     }
+                    if (sendResult == -12 &&
+                        IsHardwareAccelerated &&
+                        _wasAdaptivePoolTrimmed &&
+                        !_adaptiveDpbDisabled &&
+                        TryExpandHardwareDecoderPool(format.Codec))
+                    {
+                        sendResult = _sendPacket(_codecContext, _packet);
+                    }
                     if (sendResult < 0)
                     {
                         return false;
                     }
 
                     var recvResult = _receiveFrame!(_codecContext, _frame);
+                    if (recvResult == -12 &&
+                        IsHardwareAccelerated &&
+                        _wasAdaptivePoolTrimmed &&
+                        !_adaptiveDpbDisabled &&
+                        TryExpandHardwareDecoderPool(format.Codec))
+                    {
+                        _ = _sendPacket(_codecContext, _packet);
+                        recvResult = _receiveFrame(_codecContext, _frame);
+                    }
                     if (recvResult != 0)
                     {
                         // Needs more packets (e.g. waiting for keyframe or B-frames)
@@ -718,7 +750,17 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
                             if (devRef != IntPtr.Zero)
                             {
                                 _currentHwPixelFormat = hwPixFmt;
-                                HardwareFormats[ctx] = _currentHwPixelFormat;
+                                _wasAdaptivePoolTrimmed = false;
+                                _allocatedHardwarePoolSize = 0;
+                                _shaderResourceBindEnabled = false;
+                                HardwareFormats[ctx] = new HardwareFormatState(
+                                    this,
+                                    activeHwDevice,
+                                    _currentHwPixelFormat,
+                                    HardwareMemoryProfile,
+                                    extraHardwareFrames,
+                                    allowAdaptiveTrim: !_adaptiveDpbDisabled,
+                                    wantShaderResourceBind: CanOutputD3D11Texture);
                                 _getFormatPointer = Marshal.GetFunctionPointerForDelegate(GetFormatHandler);
 
                                 // FFmpeg 7/8/9 x64: offset 192 = get_format, offset 560 = hw_device_ctx
@@ -928,6 +970,19 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         _optSet?.Invoke(ctx, "thread_type", "slice", 0);
     }
 
+    private bool TryExpandHardwareDecoderPool(VideoCodecsEnum codec)
+    {
+        _adaptiveDpbDisabled = true;
+        if (_codecContext != IntPtr.Zero)
+        {
+            FreeCodecContext(ref _codecContext);
+            _codecContext = IntPtr.Zero;
+        }
+
+        _currentCodec = null;
+        return EnsureCodecContext(codec);
+    }
+
     private static void FreeCodecContext(ref IntPtr context)
     {
         var previous = context;
@@ -938,7 +993,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     [AOT.MonoPInvokeCallback(typeof(AvCodecGetFormat))]
     private static int SelectHardwareFormat(IntPtr avctx, IntPtr formats)
     {
-        if (formats == IntPtr.Zero || !HardwareFormats.TryGetValue(avctx, out var hardwarePixelFormat))
+        if (formats == IntPtr.Zero || !HardwareFormats.TryGetValue(avctx, out var state))
         {
             return -1;
         }
@@ -948,14 +1003,226 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             var p = (int*)formats;
             while (*p != -1)
             {
-                if (*p == hardwarePixelFormat)
+                if (*p == state.HardwarePixelFormat)
                 {
+                    TryConfigureHardwareFramesContext(avctx, state);
                     return *p;
                 }
                 p++;
             }
             return *(int*)formats;
         }
+    }
+
+    private static void TryConfigureHardwareFramesContext(
+        IntPtr codecContext,
+        HardwareFormatState state)
+    {
+        const int expectedHwFramesOffset = 552;
+        if (IntPtr.Size != 8 ||
+            _codecGetHwFramesParams is null ||
+            _hwFrameCtxInit is null ||
+            _bufferUnref is null ||
+            _optFind is null ||
+            state.ActiveDeviceContext == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var optionOffsetField = IntPtr.Size * 2;
+        var extraOpt = _optFind(codecContext, "extra_hw_frames", null, 0, 0);
+        if (extraOpt == IntPtr.Zero ||
+            Marshal.ReadInt32(extraOpt, optionOffsetField) - 20 != expectedHwFramesOffset)
+        {
+            return;
+        }
+
+        var refsOpt = _optFind(codecContext, "refs", null, 0, 0);
+        var hasBOpt = _optFind(codecContext, "has_b_frames", null, 0, 0);
+        var codecRefs = refsOpt != IntPtr.Zero
+            ? Marshal.ReadInt32(codecContext, Marshal.ReadInt32(refsOpt, optionOffsetField))
+            : 0;
+        var hasBFrames = hasBOpt != IntPtr.Zero
+            ? Marshal.ReadInt32(codecContext, Marshal.ReadInt32(hasBOpt, optionOffsetField))
+            : 0;
+
+        if (TryAllocateAndAttachFramesContext(
+                codecContext,
+                state,
+                expectedHwFramesOffset,
+                codecRefs,
+                hasBFrames,
+                addShaderResourceBind: state.WantShaderResourceBind))
+        {
+            return;
+        }
+
+        if (state.WantShaderResourceBind)
+        {
+            _ = TryAllocateAndAttachFramesContext(
+                codecContext,
+                state,
+                expectedHwFramesOffset,
+                codecRefs,
+                hasBFrames,
+                addShaderResourceBind: false);
+        }
+    }
+
+    private static bool TryAllocateAndAttachFramesContext(
+        IntPtr codecContext,
+        HardwareFormatState state,
+        int hwFramesOffset,
+        int codecRefs,
+        int hasBFrames,
+        bool addShaderResourceBind)
+    {
+        const int d3d11BindShaderResource = 0x08;
+        const int d3d11BindDecoder = 0x200;
+
+        if (_codecGetHwFramesParams!(
+                codecContext,
+                state.ActiveDeviceContext,
+                state.HardwarePixelFormat,
+                out var framesRef) < 0 ||
+            framesRef == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var framesData = Marshal.ReadIntPtr(framesRef, IntPtr.Size);
+            var framesSize = (long)Marshal.ReadIntPtr(framesRef, IntPtr.Size * 2);
+            if (framesData == IntPtr.Zero || (framesSize != 80 && framesSize != 88))
+            {
+                _bufferUnref!(ref framesRef);
+                return false;
+            }
+
+            var isFf7 = framesSize == 88;
+            var hwctxOffset = isFf7 ? 32 : 24;
+            var poolSizeOffset = isFf7 ? 64 : 56;
+            var formatOffset = isFf7 ? 68 : 60;
+            var widthOffset = isFf7 ? 76 : 68;
+            var heightOffset = isFf7 ? 80 : 72;
+
+            var actualFormat = Marshal.ReadInt32(framesData, formatOffset);
+            var defaultPoolSize = Marshal.ReadInt32(framesData, poolSizeOffset);
+            var width = Marshal.ReadInt32(framesData, widthOffset);
+            var height = Marshal.ReadInt32(framesData, heightOffset);
+            if (actualFormat != state.HardwarePixelFormat ||
+                defaultPoolSize is < 1 or > 128 ||
+                width is < 16 or > 32768 ||
+                height is < 16 or > 32768)
+            {
+                _bufferUnref!(ref framesRef);
+                return false;
+            }
+
+            var (targetPoolSize, isTrimmed) = ComputeAdaptivePoolSize(
+                state.MemoryProfile,
+                defaultPoolSize,
+                state.ExtraHardwareFrames,
+                codecRefs,
+                hasBFrames,
+                state.AllowAdaptiveTrim);
+            Marshal.WriteInt32(framesData, poolSizeOffset, targetPoolSize);
+
+            var addedShaderResource = false;
+            if (addShaderResourceBind)
+            {
+                var hwctx = Marshal.ReadIntPtr(framesData, hwctxOffset);
+                if (hwctx != IntPtr.Zero && Marshal.ReadIntPtr(hwctx, 0) == IntPtr.Zero)
+                {
+                    var bindFlags = Marshal.ReadInt32(hwctx, IntPtr.Size);
+                    if ((bindFlags & d3d11BindDecoder) != 0)
+                    {
+                        Marshal.WriteInt32(hwctx, IntPtr.Size, bindFlags | d3d11BindShaderResource);
+                        addedShaderResource = true;
+                    }
+                }
+            }
+
+            if (_hwFrameCtxInit!(framesRef) < 0)
+            {
+                _bufferUnref!(ref framesRef);
+                return false;
+            }
+
+            var existing = Marshal.ReadIntPtr(codecContext, hwFramesOffset);
+            if (existing != IntPtr.Zero)
+            {
+                _bufferUnref!(ref existing);
+            }
+
+            Marshal.WriteIntPtr(codecContext, hwFramesOffset, framesRef);
+            state.Owner._wasAdaptivePoolTrimmed = isTrimmed;
+            state.Owner._allocatedHardwarePoolSize = targetPoolSize;
+            state.Owner._shaderResourceBindEnabled = addedShaderResource;
+            return true;
+        }
+        catch
+        {
+            if (framesRef != IntPtr.Zero)
+            {
+                _bufferUnref!(ref framesRef);
+            }
+
+            return false;
+        }
+    }
+
+    internal static (int TargetPoolSize, bool IsTrimmed) ComputeAdaptivePoolSize(
+        MediaHardwareMemoryProfile profile,
+        int defaultPoolSize,
+        int extraHardwareFrames,
+        int codecRefs,
+        int hasBFrames,
+        bool allowAdaptiveTrim = true)
+    {
+        var clampedDefault = Math.Max(1, defaultPoolSize);
+        var clampedExtra = Math.Clamp(extraHardwareFrames, 0, 32);
+        var fullPoolSize = clampedDefault + Math.Max(3, clampedExtra);
+
+        if (!allowAdaptiveTrim || profile == MediaHardwareMemoryProfile.HighQuality)
+        {
+            return (fullPoolSize, false);
+        }
+
+        if (codecRefs <= 0 && hasBFrames <= 0)
+        {
+            return (fullPoolSize, false);
+        }
+
+        var safeRefs = Math.Clamp(codecRefs, 0, 16);
+        var safeBFrames = Math.Clamp(hasBFrames, 0, 16);
+        var streamDpb = safeBFrames == 0
+            ? safeRefs
+            : Math.Min(16, Math.Max(safeRefs, safeBFrames) + Math.Min(safeRefs, safeBFrames));
+
+        var safetyMargin = profile == MediaHardwareMemoryProfile.LowMemory ? 2 : 4;
+        var floor = profile == MediaHardwareMemoryProfile.LowMemory ? 6 : 10;
+        var target = Math.Min(fullPoolSize, Math.Max(floor, streamDpb + safetyMargin + clampedExtra));
+        return (target, target < fullPoolSize);
+    }
+
+    private sealed class HardwareFormatState(
+        FfmpegWebRtcVideoDecoder owner,
+        IntPtr activeDeviceContext,
+        int hardwarePixelFormat,
+        MediaHardwareMemoryProfile memoryProfile,
+        int extraHardwareFrames,
+        bool allowAdaptiveTrim,
+        bool wantShaderResourceBind)
+    {
+        public readonly FfmpegWebRtcVideoDecoder Owner = owner;
+        public readonly IntPtr ActiveDeviceContext = activeDeviceContext;
+        public readonly int HardwarePixelFormat = hardwarePixelFormat;
+        public readonly MediaHardwareMemoryProfile MemoryProfile = memoryProfile;
+        public readonly int ExtraHardwareFrames = extraHardwareFrames;
+        public readonly bool AllowAdaptiveTrim = allowAdaptiveTrim;
+        public readonly bool WantShaderResourceBind = wantShaderResourceBind;
     }
 
     private static int FindHardwarePixelFormat(IntPtr codec, int deviceType)
@@ -1159,6 +1426,10 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             {
                 _codecGetHwConfig = Marshal.GetDelegateForFunctionPointer<AvCodecGetHardwareConfig>(pGetHwConfig);
             }
+            if (NativeLibrary.TryGetExport(_avCodecHandle, "avcodec_get_hw_frames_parameters", out var pGetHwFramesParams))
+            {
+                _codecGetHwFramesParams = Marshal.GetDelegateForFunctionPointer<AvCodecGetHwFramesParameters>(pGetHwFramesParams);
+            }
 
             // Bind avutil functions
             _frameAlloc = Marshal.GetDelegateForFunctionPointer<AvFrameAlloc>(
@@ -1192,6 +1463,14 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             if (NativeLibrary.TryGetExport(_avUtilHandle, "av_hwframe_transfer_data", out var pTransfer))
             {
                 _hwFrameTransferData = Marshal.GetDelegateForFunctionPointer<AvHwFrameTransferData>(pTransfer);
+            }
+            if (NativeLibrary.TryGetExport(_avUtilHandle, "av_hwframe_ctx_init", out var pHwFrameInit))
+            {
+                _hwFrameCtxInit = Marshal.GetDelegateForFunctionPointer<AvHwFrameCtxInit>(pHwFrameInit);
+            }
+            if (NativeLibrary.TryGetExport(_avUtilHandle, "av_opt_find", out var pOptFind))
+            {
+                _optFind = Marshal.GetDelegateForFunctionPointer<AvOptFind>(pOptFind);
             }
             if (NativeLibrary.TryGetExport(_avUtilHandle, "av_opt_set", out var pOptSet))
             {
@@ -1271,6 +1550,24 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int AvHwFrameTransferData(IntPtr dst, IntPtr src, int flags);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int AvCodecGetHwFramesParameters(
+        IntPtr avctx,
+        IntPtr deviceRef,
+        int hwPixFmt,
+        out IntPtr outFramesRef);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int AvHwFrameCtxInit(IntPtr framesRef);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr AvOptFind(
+        IntPtr obj,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? unit,
+        int optFlags,
+        int searchFlags);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr AvFrameClone(IntPtr src);

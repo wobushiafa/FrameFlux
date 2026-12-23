@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Xunit;
 
 namespace FrameFlux.FFmpeg.Tests;
@@ -256,6 +258,265 @@ public sealed class HardwareMemoryProfileTests
         await using var second = pool.Acquire(source, fullscreenOptions, 1d, false, CreateFakeSession);
 
         Assert.Equal(1, physicalSessionsCreated);
+    }
+
+    [Fact]
+    public void HardwareDecodeSurfacePoolPolicy_ComputesSafeProfileSizedPools()
+    {
+        // HighQuality never trims DPB below FFmpeg's conservative full pool.
+        var hq = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+            MediaHardwareMemoryProfile.HighQuality,
+            defaultPoolSize: 17,
+            extraHardwareFrames: 8,
+            codecRefs: 1,
+            hasBFrames: 0);
+        Assert.Equal(25, hq.TargetPoolSize);
+        Assert.False(hq.IsTrimmed);
+
+        // Balanced on IPPP (refs=1, has_b=0, extra=3) trims from 20 down to safe floor 10.
+        var balancedIppp = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+            MediaHardwareMemoryProfile.Balanced,
+            defaultPoolSize: 17,
+            extraHardwareFrames: 3,
+            codecRefs: 1,
+            hasBFrames: 0);
+        Assert.Equal(10, balancedIppp.TargetPoolSize);
+        Assert.True(balancedIppp.IsTrimmed);
+
+        // LowMemory on IPPP (refs=1, has_b=0, extra=2) trims from 20 down to 6.
+        var lowMemIppp = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+            MediaHardwareMemoryProfile.LowMemory,
+            defaultPoolSize: 17,
+            extraHardwareFrames: 2,
+            codecRefs: 1,
+            hasBFrames: 0);
+        Assert.Equal(6, lowMemIppp.TargetPoolSize);
+        Assert.True(lowMemIppp.IsTrimmed);
+
+        // LowMemory on typical movie (refs=4, has_b=2, extra=2) keeps 6 + 2 + 2 = 10 surfaces.
+        var lowMemMovie = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+            MediaHardwareMemoryProfile.LowMemory,
+            defaultPoolSize: 17,
+            extraHardwareFrames: 2,
+            codecRefs: 4,
+            hasBFrames: 2);
+        Assert.Equal(10, lowMemMovie.TargetPoolSize);
+        Assert.True(lowMemMovie.IsTrimmed);
+
+        // HEVC deep B-frame stream (refs=1, has_b=15): never starves even under LowMemory!
+        var hevcBFrames = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+            MediaHardwareMemoryProfile.LowMemory,
+            defaultPoolSize: 17,
+            extraHardwareFrames: 2,
+            codecRefs: 1,
+            hasBFrames: 15);
+        Assert.Equal(20, hevcBFrames.TargetPoolSize);
+        Assert.False(hevcBFrames.IsTrimmed);
+
+        // Unknown SPS metadata (refs=0, has_b=0, e.g. AV1/VP9): never shrinks.
+        var unknownCodec = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+            MediaHardwareMemoryProfile.LowMemory,
+            defaultPoolSize: 9,
+            extraHardwareFrames: 2,
+            codecRefs: 0,
+            hasBFrames: 0);
+        Assert.Equal(12, unknownCodec.TargetPoolSize);
+        Assert.False(unknownCodec.IsTrimmed);
+
+        // Recovery mode (allowAdaptiveTrim = false): always restores full conservative pool.
+        var recovered = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+            MediaHardwareMemoryProfile.LowMemory,
+            defaultPoolSize: 17,
+            extraHardwareFrames: 2,
+            codecRefs: 1,
+            hasBFrames: 0,
+            allowAdaptiveTrim: false);
+        Assert.Equal(20, recovered.TargetPoolSize);
+        Assert.False(recovered.IsTrimmed);
+    }
+
+    [Fact]
+    public void HardwareDecodeSurfacePoolPolicy_ResolvesVerifiedFFmpeg789LayoutsOnly()
+    {
+        if (IntPtr.Size != 8)
+        {
+            return;
+        }
+
+        Assert.True(HardwareDecodeSurfacePoolPolicy.TryResolveFramesContextLayout(80, out var ff89));
+        Assert.Equal(24, ff89.HwCtxOffset);
+        Assert.Equal(56, ff89.InitialPoolSizeOffset);
+        Assert.Equal(60, ff89.FormatOffset);
+
+        Assert.True(HardwareDecodeSurfacePoolPolicy.TryResolveFramesContextLayout(88, out var ff7));
+        Assert.Equal(32, ff7.HwCtxOffset);
+        Assert.Equal(64, ff7.InitialPoolSizeOffset);
+        Assert.Equal(68, ff7.FormatOffset);
+
+        Assert.False(HardwareDecodeSurfacePoolPolicy.TryResolveFramesContextLayout(72, out _));
+        Assert.False(HardwareDecodeSurfacePoolPolicy.TryResolveFramesContextLayout(96, out _));
+    }
+
+    [Fact]
+    public void RealD3D11Va_AdaptivePoolSizeAndShaderResourceBind_VerifiedOnActualH264Stream()
+    {
+        if (!OperatingSystem.IsWindows() || IntPtr.Size != 8)
+        {
+            return;
+        }
+
+        var samplePath = TryGenerateSampleH264Mp4();
+        if (samplePath is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var lowMemDesc = DecodeFirstD3D11TextureDesc(samplePath, MediaHardwareMemoryProfile.LowMemory, extraFrames: 2);
+            var balancedDesc = DecodeFirstD3D11TextureDesc(samplePath, MediaHardwareMemoryProfile.Balanced, extraFrames: 3);
+            var highQualityDesc = DecodeFirstD3D11TextureDesc(samplePath, MediaHardwareMemoryProfile.HighQuality, extraFrames: 8);
+
+            if (lowMemDesc is null || balancedDesc is null || highQualityDesc is null)
+            {
+                // Headless / no hardware D3D11VA adapter on this machine.
+                return;
+            }
+
+            const uint d3d11BindShaderResource = 0x08;
+            const uint d3d11BindDecoder = 0x200;
+
+            // All 3 profiles must attach D3D11_BIND_SHADER_RESOURCE for zero-VEBOX shader rendering.
+            Assert.NotEqual(0u, lowMemDesc.Value.BindFlags & d3d11BindDecoder);
+            Assert.NotEqual(0u, lowMemDesc.Value.BindFlags & d3d11BindShaderResource);
+            Assert.NotEqual(0u, balancedDesc.Value.BindFlags & d3d11BindShaderResource);
+            Assert.NotEqual(0u, highQualityDesc.Value.BindFlags & d3d11BindShaderResource);
+
+            // LowMemory breaks FFmpeg's 20-surface floor down to <= 8; Balanced stays compact (<= 12);
+            // HighQuality retains FFmpeg's full conservative pool (>= 20).
+            Assert.InRange(lowMemDesc.Value.ArraySize, 6u, 8u);
+            Assert.InRange(balancedDesc.Value.ArraySize, 10u, 12u);
+            Assert.True(highQualityDesc.Value.ArraySize >= 20u);
+        }
+        finally
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(samplePath);
+                if (dir is not null)
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static D3D11Texture2DDesc? DecodeFirstD3D11TextureDesc(
+        string mediaPath,
+        MediaHardwareMemoryProfile profile,
+        int extraFrames)
+    {
+        var options = new FfmpegPlaybackOptions
+        {
+            VideoDecodingMode = FfmpegVideoDecodingMode.HardwarePreferred,
+            FrameDeliveryMode = FfmpegFrameDeliveryMode.D3D11Texture,
+            ShareHardwareDevice = true,
+            HardwareMemoryProfile = profile,
+            ExtraHardwareFrames = extraFrames,
+            EnableAudio = false
+        };
+
+        using var decoder = new FfmpegDecoder(mediaPath, options);
+        if (!decoder.IsHardwareVideoDecodingActive)
+        {
+            return null;
+        }
+
+        if (!decoder.TryDecodeNextFrame(out var frame) || frame is null)
+        {
+            return null;
+        }
+
+        using (frame)
+        {
+            if (frame.Info.PixelFormat != NativePixelFormat.D3D11Texture ||
+                frame.Info.Plane0 == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            return ReadD3D11Texture2DDesc(frame.Info.Plane0);
+        }
+    }
+
+    private static D3D11Texture2DDesc ReadD3D11Texture2DDesc(IntPtr texturePointer)
+    {
+        var vtable = Marshal.ReadIntPtr(texturePointer);
+        // ID3D11Texture2D::GetDesc is COM vtable slot 10.
+        var getDescPtr = Marshal.ReadIntPtr(vtable, 10 * IntPtr.Size);
+        var getDesc = Marshal.GetDelegateForFunctionPointer<D3D11GetDescDelegate>(getDescPtr);
+        getDesc(texturePointer, out var desc);
+        return desc;
+    }
+
+    private static string? TryGenerateSampleH264Mp4()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"frameflux_d3d11_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var outputPath = Path.Combine(tempDir, "ippp.mp4");
+
+        foreach (var encoder in new[] { "libopenh264", "libx264", "h264_mf" })
+        {
+            try
+            {
+                using var process = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "ffmpeg",
+                    Arguments = $"-y -loglevel error -f lavfi -i testsrc2=size=640x360:rate=30:duration=0.4 -c:v {encoder} \"{outputPath}\"",
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+                if (process is not null &&
+                    process.WaitForExit(10000) &&
+                    process.ExitCode == 0 &&
+                    File.Exists(outputPath) &&
+                    new FileInfo(outputPath).Length > 0)
+                {
+                    return outputPath;
+                }
+            }
+            catch
+            {
+                break;
+            }
+        }
+
+        try { Directory.Delete(tempDir, recursive: true); } catch { }
+        return null;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void D3D11GetDescDelegate(IntPtr texture, out D3D11Texture2DDesc desc);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11Texture2DDesc
+    {
+        public uint Width;
+        public uint Height;
+        public uint MipLevels;
+        public uint ArraySize;
+        public uint Format;
+        public uint SampleCount;
+        public uint SampleQuality;
+        public uint Usage;
+        public uint BindFlags;
+        public uint CpuAccessFlags;
+        public uint MiscFlags;
     }
 
     private sealed class StubFfmpegMediaSession(MediaSource source) : IFfmpegMediaSession

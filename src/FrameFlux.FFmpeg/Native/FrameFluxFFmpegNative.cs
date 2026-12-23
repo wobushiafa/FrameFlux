@@ -48,6 +48,7 @@ internal struct NativeFfmpegOptions
     public int RebufferDurationMilliseconds;
     public int ShareHardwareDevice;
     public int ExtraHardwareFrames;
+    public int HardwareMemoryProfile;
 }
 
 [StructLayout(LayoutKind.Sequential)]

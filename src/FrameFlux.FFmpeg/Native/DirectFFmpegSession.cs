@@ -29,8 +29,13 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
     private IntPtr _scaleContext;
     private IntPtr _stream;
     private IntPtr _codecParameters;
+    private IntPtr _videoDecoder;
     private IHardwareDecoderContext? _hardwareDecoder;
     private int _videoStreamIndex = -1;
+    private bool _shareHardwareDevice = true;
+    private int _extraHardwareFrames = 3;
+    private MediaHardwareMemoryProfile _hardwareMemoryProfile = MediaHardwareMemoryProfile.Balanced;
+    private bool _adaptiveDpbDisabled;
     private readonly BoundedAudioFrameQueue _audioFrames = new();
     private IntPtr _audioCodecContext;
     private IntPtr _audioDecodeFrame;
@@ -445,6 +450,13 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             }
 
             result = _api.AvCodecSendPacket(_codecContext, packet);
+            if (result == ErrorNoMemory &&
+                _hardwareDecoder is { WasAdaptivePoolTrimmed: true } &&
+                !_adaptiveDpbDisabled &&
+                TryExpandHardwareDecoderPool())
+            {
+                result = _api.AvCodecSendPacket(_codecContext, packet);
+            }
             if (bufferedPacket is null)
             {
                 _api.AvPacketUnref(_packet);
@@ -777,6 +789,13 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
         if (result == ErrorEof) return NativeReadResult.End;
         if (result < 0)
         {
+            if (result == ErrorNoMemory &&
+                _hardwareDecoder is { WasAdaptivePoolTrimmed: true } &&
+                !_adaptiveDpbDisabled &&
+                TryExpandHardwareDecoderPool())
+            {
+                return NativeReadResult.Again;
+            }
             if (_hardwareDecoder is { IsSharedDevice: true } && result != ErrorInvalidData)
             {
                 _hardwareDecoder.ReportDeviceFailure();
@@ -860,6 +879,7 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
 
     private int OpenVideoDecoder(IntPtr decoder, in NativeFfmpegOptions options)
     {
+        _videoDecoder = decoder;
         var result = AllocateVideoDecoder(decoder);
         if (result < 0) return result;
 
@@ -872,6 +892,12 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
         var backendName = HardwareDecoderContextFactory.PlatformBackendName;
         var shareHardwareDevice = options.ShareHardwareDevice != 0;
         var extraHardwareFrames = Math.Clamp(options.ExtraHardwareFrames, 0, 32);
+        var memoryProfile = Enum.IsDefined(typeof(MediaHardwareMemoryProfile), options.HardwareMemoryProfile)
+            ? (MediaHardwareMemoryProfile)options.HardwareMemoryProfile
+            : MediaHardwareMemoryProfile.Balanced;
+        _shareHardwareDevice = shareHardwareDevice;
+        _extraHardwareFrames = extraHardwareFrames;
+        _hardwareMemoryProfile = memoryProfile;
         var maxHardwareAttempts = shareHardwareDevice ? 2 : 1;
 
         for (var attempt = 0; attempt < maxHardwareAttempts; attempt++)
@@ -882,7 +908,11 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
                     _codecContext,
                     out _hardwareDecoder,
                     out var hardwareError,
-                    shareHardwareDevice))
+                    shareHardwareDevice,
+                    memoryProfile,
+                    extraHardwareFrames,
+                    allowAdaptivePoolTrim: !_adaptiveDpbDisabled,
+                    preserveHardwareFrames: _preserveHardwareFrames))
             {
                 if (options.FallbackToSoftware == 0)
                 {
@@ -966,6 +996,77 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
         if (result < 0) return result;
         result = OpenSoftwareVideoCodec(decoder, options.LowLatency != 0);
         return result < 0 ? Fail(result, "avcodec_open2 software fallback") : 0;
+    }
+
+    private bool TryExpandHardwareDecoderPool()
+    {
+        if (_videoDecoder == IntPtr.Zero || _codecParameters == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        _adaptiveDpbDisabled = true;
+        _api.AvFrameFree(ref _decodeFrame);
+        _api.AvCodecFreeContext(ref _codecContext);
+        _hardwareDecoder?.Dispose();
+        _hardwareDecoder = null;
+
+        if (AllocateVideoDecoder(_videoDecoder) < 0)
+        {
+            return false;
+        }
+
+        if (!HardwareDecoderContextFactory.TryCreate(
+                _api,
+                _videoDecoder,
+                _codecContext,
+                out _hardwareDecoder,
+                out _,
+                _shareHardwareDevice,
+                _hardwareMemoryProfile,
+                _extraHardwareFrames,
+                allowAdaptivePoolTrim: false,
+                preserveHardwareFrames: _preserveHardwareFrames))
+        {
+            return false;
+        }
+
+        var codecOptions = IntPtr.Zero;
+        try
+        {
+            if (_preserveHardwareFrames &&
+                _hardwareDecoder!.SupportsDirectFrameOutput &&
+                _extraHardwareFrames > 0)
+            {
+                SetDictionary(
+                    ref codecOptions,
+                    "extra_hw_frames",
+                    _extraHardwareFrames.ToString(CultureInfo.InvariantCulture));
+            }
+            unsafe
+            {
+                var dict = codecOptions;
+                var openResult = _api.AvCodecOpen2(
+                    _codecContext,
+                    _videoDecoder,
+                    dict != IntPtr.Zero ? (IntPtr)(&dict) : IntPtr.Zero);
+                codecOptions = dict;
+                if (openResult < 0)
+                {
+                    return false;
+                }
+            }
+        }
+        finally
+        {
+            _api.AvDictFree(ref codecOptions);
+        }
+
+        VideoDecoderDiagnostics =
+            _preserveHardwareFrames && _hardwareDecoder!.SupportsDirectFrameOutput
+                ? $"{_hardwareDecoder.BackendName} active (zero-copy texture output; adaptive DPB expanded to full pool)"
+                : $"{_hardwareDecoder!.BackendName} active (hardware frames transferred to system memory; adaptive DPB expanded to full pool)";
+        return true;
     }
 
     private int OpenSoftwareVideoCodec(IntPtr decoder, bool lowLatency)
@@ -1534,6 +1635,9 @@ internal static class FFmpegAbi
             Marshal.ReadInt32(config, sizeof(int)),
             Marshal.ReadInt32(config, sizeof(int) * 2));
 
+    internal static int GetHardwareFramesContextOffset(int codecMajorVersion) =>
+        GetHardwareDecoderLayout(codecMajorVersion).HardwareFramesContextOffset;
+
     internal static void ConfigureHardwareDecoderCodecContext(
         IntPtr codecContext,
         IntPtr hardwareDeviceContext,
@@ -1558,12 +1662,14 @@ internal static class FFmpegAbi
         // Verified against FFmpeg 9.0.1 public headers with offsetof.
         return new HardwareDecoderAbiLayout(
             GetFormatOffset: 192,
+            HardwareFramesContextOffset: 552,
             HardwareDeviceContextOffset: 560,
             FrameFormatOffset: 116);
     }
 
     private readonly record struct HardwareDecoderAbiLayout(
         int GetFormatOffset,
+        int HardwareFramesContextOffset,
         int HardwareDeviceContextOffset,
         int FrameFormatOffset);
 

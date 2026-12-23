@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -8,6 +9,9 @@ internal interface IHardwareDecoderContext : IDisposable
     string BackendName { get; }
     bool SupportsDirectFrameOutput { get; }
     bool IsSharedDevice { get; }
+    bool WasAdaptivePoolTrimmed { get; }
+    int AllocatedPoolSize { get; }
+    bool ShaderResourceBindEnabled { get; }
     long LastTransferTicks { get; }
     bool IsHardwareFrame(IntPtr frame);
     int Transfer(IntPtr source, out IntPtr destination);
@@ -26,7 +30,11 @@ internal static class HardwareDecoderContextFactory
         IntPtr codecContext,
         out IHardwareDecoderContext? context,
         out string error,
-        bool shareHardwareDevice = true)
+        bool shareHardwareDevice = true,
+        MediaHardwareMemoryProfile memoryProfile = MediaHardwareMemoryProfile.Balanced,
+        int extraHardwareFrames = 3,
+        bool allowAdaptivePoolTrim = true,
+        bool preserveHardwareFrames = true)
     {
         var backend = GetBackend();
         if (backend is null)
@@ -37,8 +45,17 @@ internal static class HardwareDecoderContextFactory
         }
 
         var created = FFmpegHardwareDecoderContext.TryCreate(
-            api, decoder, codecContext, backend.Value,
-            out var hardwareContext, out error, shareHardwareDevice);
+            api,
+            decoder,
+            codecContext,
+            backend.Value,
+            out var hardwareContext,
+            out error,
+            shareHardwareDevice,
+            memoryProfile,
+            extraHardwareFrames,
+            allowAdaptivePoolTrim,
+            preserveHardwareFrames);
         context = hardwareContext;
         return created;
     }
@@ -56,17 +73,23 @@ internal static class HardwareDecoderContextFactory
 internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
 {
     private const int HardwareDeviceContextMethod = 0x01;
+    private const int D3D11BindShaderResource = 0x08;
+    private const int D3D11BindDecoder = 0x200;
+
     private readonly FFmpegApi _api;
     private readonly FFmpegHardwareApi _hardwareApi;
     private readonly HardwareDecoderBackend _backend;
     private static readonly FFmpegApi.GetFormatDelegate GetFormat = SelectHardwareFormat;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, int> Formats = new();
+    private static readonly ConcurrentDictionary<IntPtr, FormatSelectionState> Formats = new();
     private IntPtr _codecContext;
     private IntPtr _deviceContext;
     private HardwareDeviceContextPool.Lease? _sharedDeviceLease;
     private IntPtr _transferFrame;
     private int _hardwarePixelFormat = -1;
     private int _drmPrimePixelFormat = -1;
+    private volatile bool _wasAdaptivePoolTrimmed;
+    private volatile int _allocatedPoolSize;
+    private volatile bool _shaderResourceBindEnabled;
 
     private FFmpegHardwareDecoderContext(
         FFmpegApi api,
@@ -81,6 +104,9 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
     public string BackendName => _backend.DisplayName;
     public bool SupportsDirectFrameOutput => _backend.SupportsDirectFrameOutput;
     public bool IsSharedDevice => _sharedDeviceLease is not null;
+    public bool WasAdaptivePoolTrimmed => _wasAdaptivePoolTrimmed;
+    public int AllocatedPoolSize => _allocatedPoolSize;
+    public bool ShaderResourceBindEnabled => _shaderResourceBindEnabled;
     public long LastTransferTicks { get; private set; }
 
     internal static bool TryCreate(
@@ -90,7 +116,11 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
         HardwareDecoderBackend backend,
         out FFmpegHardwareDecoderContext? context,
         out string error,
-        bool shareHardwareDevice = true)
+        bool shareHardwareDevice = true,
+        MediaHardwareMemoryProfile memoryProfile = MediaHardwareMemoryProfile.Balanced,
+        int extraHardwareFrames = 3,
+        bool allowAdaptivePoolTrim = true,
+        bool preserveHardwareFrames = true)
     {
         context = null;
         if (!FFmpegAbi.SupportsHardwareDecoderLayout(api.CodecMajorVersion))
@@ -187,7 +217,17 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
             }
 
             candidate._codecContext = codecContext;
-            Formats[codecContext] = candidate._hardwarePixelFormat;
+            Formats[codecContext] = new FormatSelectionState(
+                candidate,
+                api,
+                hardwareApi,
+                activeDeviceContext,
+                candidate._hardwarePixelFormat,
+                string.Equals(backend.DeviceTypeName, "d3d11va", StringComparison.Ordinal),
+                memoryProfile,
+                Math.Clamp(extraHardwareFrames, 0, 32),
+                allowAdaptivePoolTrim,
+                preserveHardwareFrames);
             FFmpegAbi.ConfigureHardwareDecoderCodecContext(
                 codecContext,
                 codecDeviceReference,
@@ -274,12 +314,209 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
     [AOT.MonoPInvokeCallback(typeof(FFmpegApi.GetFormatDelegate))]
     private static int SelectHardwareFormat(IntPtr codecContext, IntPtr formats)
     {
-        if (formats == IntPtr.Zero || !Formats.TryGetValue(codecContext, out var hardwarePixelFormat)) return -1;
+        if (formats == IntPtr.Zero || !Formats.TryGetValue(codecContext, out var state)) return -1;
         for (var offset = 0; ; offset += sizeof(int))
         {
             var format = Marshal.ReadInt32(formats, offset);
-            if (format == -1 || format == hardwarePixelFormat) return format;
+            if (format == -1) return -1;
+            if (format == state.HardwarePixelFormat)
+            {
+                TryConfigureHardwareFramesContext(codecContext, state);
+                return format;
+            }
         }
+    }
+
+    private static void TryConfigureHardwareFramesContext(
+        IntPtr codecContext,
+        FormatSelectionState state)
+    {
+        var getFramesParams = state.HardwareApi.AvCodecGetHwFramesParameters;
+        var initFramesCtx = state.HardwareApi.AvHardwareFrameContextInit;
+        if (getFramesParams is null || initFramesCtx is null || state.ActiveDeviceContext == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var expectedHwFramesOffset = FFmpegAbi.GetHardwareFramesContextOffset(state.Api.CodecMajorVersion);
+        if (!TryVerifyCodecContextOffsets(state.Api, codecContext, expectedHwFramesOffset, out var refsOffset, out var hasBFramesOffset))
+        {
+            return;
+        }
+
+        var codecRefs = refsOffset >= 0 ? Marshal.ReadInt32(codecContext, refsOffset) : 0;
+        var hasBFrames = hasBFramesOffset >= 0 ? Marshal.ReadInt32(codecContext, hasBFramesOffset) : 0;
+        var wantShaderResourceBind = state.IsD3D11Va && state.PreserveHardwareFrames;
+
+        // First attempt: with D3D11_BIND_SHADER_RESOURCE (if applicable); if an older driver
+        // rejects the combined bind flag, retry once with FFmpeg's default bind flags.
+        if (TryAllocateAndAttachFramesContext(
+                codecContext,
+                state,
+                getFramesParams,
+                initFramesCtx,
+                expectedHwFramesOffset,
+                codecRefs,
+                hasBFrames,
+                addShaderResourceBind: wantShaderResourceBind))
+        {
+            return;
+        }
+
+        if (wantShaderResourceBind)
+        {
+            _ = TryAllocateAndAttachFramesContext(
+                codecContext,
+                state,
+                getFramesParams,
+                initFramesCtx,
+                expectedHwFramesOffset,
+                codecRefs,
+                hasBFrames,
+                addShaderResourceBind: false);
+        }
+    }
+
+    private static bool TryAllocateAndAttachFramesContext(
+        IntPtr codecContext,
+        FormatSelectionState state,
+        FFmpegHardwareApi.CodecGetHwFramesParametersDelegate getFramesParams,
+        FFmpegHardwareApi.HardwareFrameContextInitDelegate initFramesCtx,
+        int hwFramesOffset,
+        int codecRefs,
+        int hasBFrames,
+        bool addShaderResourceBind)
+    {
+        if (getFramesParams(
+                codecContext,
+                state.ActiveDeviceContext,
+                state.HardwarePixelFormat,
+                out var framesRef) < 0 ||
+            framesRef == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var framesData = Marshal.ReadIntPtr(framesRef, IntPtr.Size);
+            var framesSize = (long)Marshal.ReadIntPtr(framesRef, IntPtr.Size * 2);
+            if (framesData == IntPtr.Zero ||
+                !HardwareDecodeSurfacePoolPolicy.TryResolveFramesContextLayout(framesSize, out var layout))
+            {
+                state.HardwareApi.AvBufferUnreference(ref framesRef);
+                return false;
+            }
+
+            // Self-verify populated fields before mutating anything.
+            var actualFormat = Marshal.ReadInt32(framesData, layout.FormatOffset);
+            var defaultPoolSize = Marshal.ReadInt32(framesData, layout.InitialPoolSizeOffset);
+            var width = Marshal.ReadInt32(framesData, layout.WidthOffset);
+            var height = Marshal.ReadInt32(framesData, layout.HeightOffset);
+            if (actualFormat != state.HardwarePixelFormat ||
+                defaultPoolSize is < 1 or > 128 ||
+                width is < 16 or > 32768 ||
+                height is < 16 or > 32768)
+            {
+                state.HardwareApi.AvBufferUnreference(ref framesRef);
+                return false;
+            }
+
+            var decision = HardwareDecodeSurfacePoolPolicy.ComputeInitialPoolSize(
+                state.MemoryProfile,
+                defaultPoolSize,
+                state.ExtraHardwareFrames,
+                codecRefs,
+                hasBFrames,
+                state.AllowAdaptivePoolTrim);
+            Marshal.WriteInt32(framesData, layout.InitialPoolSizeOffset, decision.TargetPoolSize);
+
+            var addedShaderResource = false;
+            if (addShaderResourceBind)
+            {
+                var hwctx = Marshal.ReadIntPtr(framesData, layout.HwCtxOffset);
+                if (hwctx != IntPtr.Zero &&
+                    Marshal.ReadIntPtr(hwctx, 0) == IntPtr.Zero)
+                {
+                    var bindFlags = Marshal.ReadInt32(hwctx, IntPtr.Size);
+                    if ((bindFlags & D3D11BindDecoder) != 0)
+                    {
+                        Marshal.WriteInt32(hwctx, IntPtr.Size, bindFlags | D3D11BindShaderResource);
+                        addedShaderResource = true;
+                    }
+                }
+            }
+
+            if (initFramesCtx(framesRef) < 0)
+            {
+                state.HardwareApi.AvBufferUnreference(ref framesRef);
+                return false;
+            }
+
+            var existingFramesRef = Marshal.ReadIntPtr(codecContext, hwFramesOffset);
+            if (existingFramesRef != IntPtr.Zero)
+            {
+                state.HardwareApi.AvBufferUnreference(ref existingFramesRef);
+            }
+
+            Marshal.WriteIntPtr(codecContext, hwFramesOffset, framesRef);
+            state.Owner._wasAdaptivePoolTrimmed = decision.IsTrimmed;
+            state.Owner._allocatedPoolSize = decision.TargetPoolSize;
+            state.Owner._shaderResourceBindEnabled = addedShaderResource;
+            return true;
+        }
+        catch
+        {
+            if (framesRef != IntPtr.Zero)
+            {
+                state.HardwareApi.AvBufferUnreference(ref framesRef);
+            }
+
+            return false;
+        }
+    }
+
+    private static bool TryVerifyCodecContextOffsets(
+        FFmpegApi api,
+        IntPtr codecContext,
+        int expectedHwFramesOffset,
+        out int refsOffset,
+        out int hasBFramesOffset)
+    {
+        refsOffset = -1;
+        hasBFramesOffset = -1;
+        var optionOffsetField = IntPtr.Size * 2;
+
+        using var extraHwName = new NativeUtf8String("extra_hw_frames");
+        var extraOpt = api.AvOptFind(codecContext, extraHwName.Pointer, IntPtr.Zero, 0, 0);
+        if (extraOpt == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        // In AVCodecContext (x64): hw_frames_ctx (+552, 8B), hw_device_ctx (+560, 8B),
+        // hwaccel_flags (+568, 4B), extra_hw_frames (+572, 4B).
+        var extraOffset = Marshal.ReadInt32(extraOpt, optionOffsetField);
+        if (extraOffset - 20 != expectedHwFramesOffset)
+        {
+            return false;
+        }
+
+        using var refsName = new NativeUtf8String("refs");
+        var refsOpt = api.AvOptFind(codecContext, refsName.Pointer, IntPtr.Zero, 0, 0);
+        if (refsOpt != IntPtr.Zero)
+        {
+            refsOffset = Marshal.ReadInt32(refsOpt, optionOffsetField);
+        }
+
+        using var hasBName = new NativeUtf8String("has_b_frames");
+        var hasBOpt = api.AvOptFind(codecContext, hasBName.Pointer, IntPtr.Zero, 0, 0);
+        if (hasBOpt != IntPtr.Zero)
+        {
+            hasBFramesOffset = Marshal.ReadInt32(hasBOpt, optionOffsetField);
+        }
+
+        return true;
     }
 
     private static int FindHardwarePixelFormat(
@@ -305,6 +542,30 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
             BadImageFormatException or
             TypeInitializationException ||
         exception.InnerException is not null && IsHardwareApiUnavailable(exception.InnerException);
+
+    private sealed class FormatSelectionState(
+        FFmpegHardwareDecoderContext owner,
+        FFmpegApi api,
+        FFmpegHardwareApi hardwareApi,
+        IntPtr activeDeviceContext,
+        int hardwarePixelFormat,
+        bool isD3D11Va,
+        MediaHardwareMemoryProfile memoryProfile,
+        int extraHardwareFrames,
+        bool allowAdaptivePoolTrim,
+        bool preserveHardwareFrames)
+    {
+        public readonly FFmpegHardwareDecoderContext Owner = owner;
+        public readonly FFmpegApi Api = api;
+        public readonly FFmpegHardwareApi HardwareApi = hardwareApi;
+        public readonly IntPtr ActiveDeviceContext = activeDeviceContext;
+        public readonly int HardwarePixelFormat = hardwarePixelFormat;
+        public readonly bool IsD3D11Va = isD3D11Va;
+        public readonly MediaHardwareMemoryProfile MemoryProfile = memoryProfile;
+        public readonly int ExtraHardwareFrames = extraHardwareFrames;
+        public readonly bool AllowAdaptivePoolTrim = allowAdaptivePoolTrim;
+        public readonly bool PreserveHardwareFrames = preserveHardwareFrames;
+    }
 }
 
 internal readonly record struct HardwareDecoderBackend(

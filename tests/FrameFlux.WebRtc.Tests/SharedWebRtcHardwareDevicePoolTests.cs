@@ -63,4 +63,38 @@ public sealed class SharedWebRtcHardwareDevicePoolTests
         Assert.Equal(MediaHardwareDeviceSharing.Automatic, decoder.HardwareDeviceSharing);
         Assert.Null(decoder.ExtraHardwareFrames);
     }
+
+    [Fact]
+    public void FfmpegWebRtcVideoDecoder_ComputeAdaptivePoolSize_MatchesProfileAndSpsSafely()
+    {
+        // HighQuality keeps full conservative pool.
+        var (hqSize, hqTrimmed) = FfmpegWebRtcVideoDecoder.ComputeAdaptivePoolSize(
+            MediaHardwareMemoryProfile.HighQuality, 17, 6, codecRefs: 1, hasBFrames: 0);
+        Assert.Equal(23, hqSize);
+        Assert.False(hqTrimmed);
+
+        // Balanced WebRTC IPPP (refs=1, has_b=0, extra=3) -> 10 surfaces.
+        var (balSize, balTrimmed) = FfmpegWebRtcVideoDecoder.ComputeAdaptivePoolSize(
+            MediaHardwareMemoryProfile.Balanced, 17, 3, codecRefs: 1, hasBFrames: 0);
+        Assert.Equal(10, balSize);
+        Assert.True(balTrimmed);
+
+        // LowMemory WebRTC IPPP (refs=1, has_b=0, extra=2) -> 6 surfaces.
+        var (lowSize, lowTrimmed) = FfmpegWebRtcVideoDecoder.ComputeAdaptivePoolSize(
+            MediaHardwareMemoryProfile.LowMemory, 17, 2, codecRefs: 1, hasBFrames: 0);
+        Assert.Equal(6, lowSize);
+        Assert.True(lowTrimmed);
+
+        // HEVC B-frame safety (refs=1, has_b=15) -> never starves even in LowMemory.
+        var (hevcSize, hevcTrimmed) = FfmpegWebRtcVideoDecoder.ComputeAdaptivePoolSize(
+            MediaHardwareMemoryProfile.LowMemory, 17, 2, codecRefs: 1, hasBFrames: 15);
+        Assert.Equal(20, hevcSize);
+        Assert.False(hevcTrimmed);
+
+        // Recovery mode (allowAdaptiveTrim = false) -> expands back to full pool.
+        var (recSize, recTrimmed) = FfmpegWebRtcVideoDecoder.ComputeAdaptivePoolSize(
+            MediaHardwareMemoryProfile.LowMemory, 17, 2, codecRefs: 1, hasBFrames: 0, allowAdaptiveTrim: false);
+        Assert.Equal(20, recSize);
+        Assert.False(recTrimmed);
+    }
 }

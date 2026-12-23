@@ -76,7 +76,8 @@ internal sealed class FfmpegDecoder : IDisposable
             EnableAudio = options.EnableAudio ? 1 : 0,
             MaxFramesPerSecond = options.MaxFramesPerSecond,
             ShareHardwareDevice = options.ShareHardwareDevice ? 1 : 0,
-            ExtraHardwareFrames = options.ExtraHardwareFrames
+            ExtraHardwareFrames = options.ExtraHardwareFrames,
+            HardwareMemoryProfile = (int)options.HardwareMemoryProfile
         };
 
         var result = FrameFluxFFmpegNative.OpenDecoder(

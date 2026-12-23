@@ -22,6 +22,12 @@ internal sealed class FFmpegHardwareApi
         AvCodecGetHardwareConfig = Load<CodecGetHardwareConfigDelegate>(
             "avcodec",
             "avcodec_get_hw_config");
+        AvCodecGetHwFramesParameters = TryLoad<CodecGetHwFramesParametersDelegate>(
+            "avcodec",
+            "avcodec_get_hw_frames_parameters");
+        AvHardwareFrameContextInit = TryLoad<HardwareFrameContextInitDelegate>(
+            "avutil",
+            "av_hwframe_ctx_init");
     }
 
     internal HardwareDeviceFindTypeByNameDelegate AvHardwareDeviceFindTypeByName { get; }
@@ -32,10 +38,24 @@ internal sealed class FFmpegHardwareApi
     internal BufferReferenceDelegate AvBufferReference { get; }
     internal BufferUnreferenceDelegate AvBufferUnreference { get; }
     internal CodecGetHardwareConfigDelegate AvCodecGetHardwareConfig { get; }
+    internal CodecGetHwFramesParametersDelegate? AvCodecGetHwFramesParameters { get; }
+    internal HardwareFrameContextInitDelegate? AvHardwareFrameContextInit { get; }
 
     private static T Load<T>(string component, string exportName) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(
             FFmpegLibraryLoader.GetExport(component, exportName));
+
+    private static T? TryLoad<T>(string component, string exportName) where T : Delegate
+    {
+        try
+        {
+            return Load<T>(component, exportName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int HardwareDeviceFindTypeByNameDelegate(IntPtr name);
@@ -68,4 +88,14 @@ internal sealed class FFmpegHardwareApi
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate IntPtr CodecGetHardwareConfigDelegate(IntPtr codec, int index);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int CodecGetHwFramesParametersDelegate(
+        IntPtr codecContext,
+        IntPtr deviceReference,
+        int hardwarePixelFormat,
+        out IntPtr outFramesReference);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int HardwareFrameContextInitDelegate(IntPtr framesReference);
 }
