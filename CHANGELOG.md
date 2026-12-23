@@ -2,6 +2,31 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [0.3.1] - 2026-12-23
+
+### 新增
+
+- **灵活硬件显存与渲染分级配置（`FrameFlux.Abstractions`）**：新增 `MediaHardwareMemoryProfile`（`Balanced` 默认 / `HighQuality` 高冗余 / `LowMemory` 多路监控）、`MediaHardwareDeviceSharing`（`Automatic` / `Shared` / `Dedicated`）与 `MediaCompositionScalingMode`（`Automatic` / `SourceResolution` / `ViewportAdaptive`），并在 `MediaVideoOptions` 增加对应可选属性、`ExtraHardwareFrames`（`0..32`）及策略解析方法，保持 100% 向后兼容；`Automatic` 统一默认共享硬件设备（含 `HighQuality`），显式设为 `Dedicated` 时按路隔离。
+- **跨引擎进程级共享硬件设备池**：
+  - `FrameFlux.FFmpeg` 新增 `HardwareDeviceContextPool`，支持 Windows D3D11VA 与 Linux VAAPI 引用计数共享 `AVHWDeviceContext`（归零自动释放、故障按代际淘汰并在 `avcodec_open2` 失败时自动重试一次），并按档位与 `SessionSharing` 动态配置 `extra_hw_frames`（替代固定 `8`）。
+  - `FrameFlux.WebRtc` 新增 `SharedWebRtcHardwareDevicePool` 并为 `FfmpegWebRtcVideoDecoder` 开放 `HardwareMemoryProfile` / `HardwareDeviceSharing` / `ExtraHardwareFrames` 配置。
+  - `FrameFlux.Capture` 新增 `SharedCaptureD3D11DevicePool`（含 `DeviceRemovedReason` 健康检查）并按档位动态调整 `WindowsCaptureD3D11TexturePool` 切片数（`LowMemory = 4`、`Balanced = 6`、`HighQuality = 12`，替代固定 `16`）。
+- **Windows 中间纹理共享与视口分桶硬件缩放**：
+  - `FrameFlux.Rendering.Windows` 新增 `WindowsD3D11SharedStagingTexturePool`，在保留 Intel 跨引擎同步屏障的前提下，同设备同输出尺寸的多路流复用单张 Scratch BGRA 纹理（`HighQuality` 仍支持独立 Scratch）。
+  - `FrameFlux.Presentation` 新增 `MediaCompositionOutputSizePolicy`（128px 物理像素分桶 + 放大立即生效 + 缩小 300ms 防抖），并在 WPF `D3D11ImageMediaOutput` 与 Avalonia Windows `WindowsD3D11DirectMediaOutput` / `WindowsD3D11CompositionMediaOutput` 中打通 `MaximumWidth / MaximumHeight` 与 `ViewportAdaptive` 硬件缩放，大幅降低多路分屏显存与 GPU 带宽占用。
+- **Linux `NativeSurface` 共享 X11 / EGL 上下文池**：`FrameFlux.Avalonia.Linux` 新增 `SharedLinuxX11EglDisplayPool`，多路 `LinuxX11EglPresenter` 默认共享单一 X11 `Display` 与 `EGLContext`（显式设置 `HardwareDeviceSharing = Dedicated` 可切回独立上下文）。
+- **零空闲开销按需快照与纯托管编码**：新增 `MediaSnapshotPolicy.OnDemand` 按需单帧抓取与零依赖 `MediaSnapshotEncoder`（PNG/BMP 编码保存，支持 NativeAOT 与 `netstandard2.1`），双端 `MediaView` 提供 `SaveSnapshotAsync`。
+- **三引擎流录制**：扩展 `IMediaPlayer`、`RoutingMediaPlayerFactory`、`MediaPlaybackController` 与 WPF / Avalonia `MediaView` 录制契约（`StartRecordingAsync` / `StopRecordingAsync` / `IsRecording` / `RecordingStatistics`）；FFmpeg 与 WebRTC 采用包级零重编码后台队列复写（MP4/MKV/TS），Capture 采用按需后台编码并在停止后立即恢复零拷贝路径。
+- **WebRTC 双向音频对讲与 WHIP 推流**：新增 `WebRtcMediaDirection`、`IWebRtcAudioInput`、`IWebRtcAudioEncoder`、`G711WebRtcAudioEncoder` 与 `FfmpegWebRtcOpusAudioEncoder`，支持按键按需启停麦克风、`SendAudioSamples` / `SendEncodedVideoFrame` 及 WHIP `SendOnly` 推流与自动会话清理。
+
+### 变更
+
+- `SharedMediaSessionPool` 在计算共享会话键时忽略纯呈现侧的 `CompositionScalingMode` 差异，使同一摄像头的缩略图与全屏预览可继续复用同一物理硬解会话。
+
+### 修复
+
+- 修复 `FfmpegWebRtcVideoDecoder` 在 Linux（如 Ubuntu 24.04 默认 FFmpeg 6）下缺少 `libavutil.so.58` / `libavcodec.so.60` 探测名及 Linux CI 缺少 Android workload 导致还原失败的问题。
+
 ## [0.3.0] - 2026-12-22
 
 ### 新增

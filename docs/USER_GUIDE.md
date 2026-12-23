@@ -98,9 +98,13 @@ Idle ──OpenAsync──▶ Opening ──▶ Ready ──PlayAsync──▶ P
 | `Network.Reconnect.MaximumDelay` | `TimeSpan` | `1m` | `>= InitialDelay`；指数退避延迟上限（附带随机抖动） |
 | `Network.Reconnect.MaximumAttempts` | `int?` | `null` | 最大重连次数；`null` 表示无限重试 |
 | `Video.DecodingPolicy` | `MediaVideoDecodingPolicy` | `Automatic` | `Automatic`（Win/Linux/Android 偏向硬解）、`SoftwareOnly`、`HardwarePreferred`（硬解失败回退软解）、`HardwareRequired`（硬解失败即报错） |
-| `Video.MaximumWidth` / `MaximumHeight` | `int?` | `null` | 可选分辨率上限（供格式选择与约束使用） |
+| `Video.HardwareMemoryProfile` | `MediaHardwareMemoryProfile` | `Balanced` | `Balanced`（均衡默认，共享硬件设备+紧凑表面池+源分辨率）、`HighQuality`（高冗余优先，共享设备+独立 Scratch 纹理+充裕帧池+源分辨率）、`LowMemory`（多路监控优先，共享设备+最小表面池+视口分桶硬件缩放） |
+| `Video.HardwareDeviceSharing` | `MediaHardwareDeviceSharing` | `Automatic` | `Automatic`（默认走共享硬件设备，含故障自动淘汰重建）、`Shared`（多路共享硬件解码设备）、`Dedicated`（每路独立硬件设备隔离） |
+| `Video.CompositionScalingMode` | `MediaCompositionScalingMode` | `Automatic` | `Automatic`（跟随 `HardwareMemoryProfile`）、`SourceResolution`（按源分辨率或 `MaximumWidth/Height` 合成）、`ViewportAdaptive`（Windows GPU 合成按控件物理像素 128px 分桶硬件缩放，放大立即生效、缩小 300ms 防抖） |
+| `Video.ExtraHardwareFrames` | `int?` | `null` | `0 ~ 32`；可选显式指定硬解额外保留表面数；`null` 时按档位与 `SessionSharing` 自动选择（`Balanced` Dedicated=3/Shared=8，`HighQuality`=8，`LowMemory` Dedicated=2/Shared=4） |
+| `Video.MaximumWidth` / `MaximumHeight` | `int?` | `null` | 可选分辨率上限（Windows GPU 硬件合成、CPU 软转与采集格式协商均遵循此上限，等比缩放且永不放大） |
 | `Video.MaximumFrameRate` | `double?` | `null` | 可选帧率上限 |
-| `Video.SnapshotPolicy` | `MediaSnapshotPolicy` | `Disabled` | `Disabled`（保持零回读）或 `KeepLatestFrame`（保留最新 BGRA 快照以支持 `CaptureSnapshotAsync`） |
+| `Video.SnapshotPolicy` | `MediaSnapshotPolicy` | `Disabled` | `Disabled`（零回读）、`OnDemand`（按需抓单帧，空闲零开销）或 `KeepLatestFrame`（保留最新 BGRA 快照） |
 | `Audio.IsEnabled` | `bool` | `true` | 是否启用音频解码与输出 |
 | `Audio.GainDecibels` | `double` | `0.0` | `-60 dB ~ +24 dB`；源级前置增益，不影响操作系统全局主音量 |
 | `Audio.OutputDeviceId` | `string?` | `null` | 指定平台音频输出设备 ID；`null` 跟随系统默认输出设备 |
@@ -537,6 +541,60 @@ public static AppBuilder BuildAvaloniaApp() =>
 ```powershell
 dotnet publish examples/FrameFlux.Demo.Avalonia.Desktop -c Release -p:EnableNativeAot=true -p:DesktopRuntimeIdentifier=win-x64
 ```
+
+### 7.4 单路高清播放器 vs 多路监控面板显存配置指南
+
+不同业务对硬件隔离、画质与显存密度的诉求完全不同。FrameFlux 通过 `MediaVideoOptions.HardwareMemoryProfile` 提供三档开箱即用预设，并允许按需单独覆写 `HardwareDeviceSharing`、`CompositionScalingMode`、`ExtraHardwareFrames` 与 `MaximumWidth/MaximumHeight`：
+
+| 档位（`HardwareMemoryProfile`） | 硬件设备共享（`HardwareDeviceSharing`） | FFmpeg 额外硬件帧（`ExtraHardwareFrames`） | Windows 中间纹理缩放（`CompositionScalingMode`） | Windows Scratch 纹理 / Capture 切片数 | 适用场景 |
+| --- | --- | --- | --- | --- | --- |
+| **`Balanced`**（默认，零改动兼容） | `Shared`（共享设备，含故障自动淘汰重建） | Dedicated: `3`<br>Shared: `8` | `SourceResolution`（遵循 `MaximumWidth/Height`） | 设备级共享 Scratch / `6` 切片 | 通用默认、中小路数播放 |
+| **`HighQuality`** | `Shared`（默认共享，避免误选导致多路设备暴涨；如需彻底故障隔离可显式设为 `Dedicated`） | `8` | `SourceResolution`（遵循 `MaximumWidth/Height`） | 独立 Scratch / `12` 切片 | 高码率 4K/HDR 点播、充裕缓冲余量与零跨路 Scratch 争用 |
+| **`LowMemory`** | `Shared`（共享设备） | Dedicated: `2`<br>Shared: `4` | `ViewportAdaptive`（128px 物理像素分桶 + 放大即时/缩小 300ms 防抖） | 设备级共享 Scratch / `4` 切片 | 9/16/32 路监控墙、低显存核显/工业多相机 |
+
+#### 示例 A：单路高清点播播放器
+
+> 注：`Balanced` 与 `HighQuality` 在 1:1 / 源分辨率下像素画质完全一致，区别仅在于缓冲余量与独立 Scratch 纹理；如需单路彻底隔离硬件设备，可额外显式指定 `HardwareDeviceSharing = MediaHardwareDeviceSharing.Dedicated`。
+
+```csharp
+Player.OpenOptions = new MediaOpenOptions
+{
+    Video = new MediaVideoOptions
+    {
+        DecodingPolicy = MediaVideoDecodingPolicy.HardwarePreferred,
+        HardwareMemoryProfile = MediaHardwareMemoryProfile.HighQuality
+    }
+};
+```
+
+#### 示例 B：16/32 路监控面板（NVR / VMS 分屏）
+
+```csharp
+var wallOptions = new MediaOpenOptions
+{
+    Network = new MediaNetworkOptions
+    {
+        Transport = MediaTransport.Tcp,
+        LatencyMode = MediaLatencyMode.Low
+    },
+    Video = new MediaVideoOptions
+    {
+        DecodingPolicy = MediaVideoDecodingPolicy.HardwarePreferred,
+        HardwareMemoryProfile = MediaHardwareMemoryProfile.LowMemory,
+        // 可选：进一步为小分屏设定硬性分辨率上限（双击全屏时切回更高上限或 null）
+        MaximumWidth = 960,
+        MaximumHeight = 540
+    },
+    Audio = new MediaAudioOptions { IsEnabled = false } // 监控墙仅对选中通道开音频
+};
+```
+
+#### 跨平台多路监控实践要点
+
+- **Windows（WPF / Avalonia）**：`LowMemory` 自动启用共享 `ID3D11Device`（FFmpeg / WebRTC / Capture）、设备级共享 Scratch 纹理以及 `ViewportAdaptive` 硬件缩放，使 4×4 小分屏无需常驻全分辨率多份 BGRA/D3D9 纹理；双击放大单路时会立即切至全分辨率，切回分屏 300ms 后自动缩容回收显存。
+- **Linux（Avalonia Linux）**：`GpuComposition`（VAAPI DMA-BUF + EGL/OpenGL）天然按控件视口 FBO 渲染且无全分辨率 BGRA 中间纹理；`FFmpeg` VAAPI 同样遵循 `HardwareDeviceSharing` 共享 `VADisplay`，`NativeSurface`（X11/EGL）在 `Balanced`/`LowMemory` 下自动共享单一 X11 `Display` 与 `EGLContext`。
+- **Android（Avalonia Android）**：`GpuComposition`（MediaCodec + `SurfaceTexture` OES）共享单一 GLES 上下文且无中间 BGRA 纹理；多路并发路数主要受限于芯片硬件 `MediaCodec` 实例上限（常见 4~16 路），超限时在 `HardwarePreferred` 下自动回退软解。
+- **主/子码流与 DPB 边界**：为兼容任意高参考帧 / B 帧码流并保持跨 FFmpeg 7/8/9 ABI 稳定，框架保留编解码器安全 DPB 池；在 16~32+ 路极高密监控墙下，建议**分屏态拉摄像头子码流（D1/720p），双击全屏再切换主码流（1080p/4K）**，并与 `FfmpegMediaPlayerFactoryOptions.MaximumConcurrentOpenOperations` 配合平滑开流峰值。
 
 ---
 

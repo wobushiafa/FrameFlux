@@ -9,7 +9,7 @@ AppBuilder.Configure<App>()
 ```
 
 - **`NativeSurface`**：使用子 HWND 与 D3D11/DXGI SwapChain，提供最低延迟；在顶层 `Window` 中搭配 `Overlay` 时由控件内部透明跟随浮窗承载，不可用时自动回退至 `GpuComposition` → `SoftwareBitmap`。
-- **`GpuComposition`**：通过 Avalonia 合成器绘制共享 D3D11 纹理，在主视觉树内完整支持 `Overlay` 浮层。两条路径在连续呈现失败后均会自动按 `NativeSurface → GpuComposition → SoftwareBitmap` 回退，并更新 `EffectivePresentationMode` 与 `PresentationDiagnostics`。
+- **`GpuComposition`**：通过 Avalonia 合成器绘制共享 D3D11 纹理，在主视觉树内完整支持 `Overlay` 浮层，并响应 `MediaVideoOptions.HardwareMemoryProfile`、`CompositionScalingMode`（含 `ViewportAdaptive` 128px 物理像素分桶与 300ms 缩容防抖）与 `MaximumWidth / MaximumHeight` 硬件缩放。两条路径在连续呈现失败后均会自动按 `NativeSurface → GpuComposition → SoftwareBitmap` 回退，并更新 `EffectivePresentationMode` 与 `PresentationDiagnostics`。
 
 ## Direct GPU Drawing（直接 GPU 绘制）
 

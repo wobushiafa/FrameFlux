@@ -40,8 +40,8 @@ await player.PlayAsync();
 ## 会话共享、解码策略与快照
 
 - **同源流共享（`SessionSharing`）**：默认 `Dedicated` 为每个播放器保持独立物理连接；显式设为 `Shared` 且复用同一个 `FfmpegMediaPlayerFactory` 实例时，媒体源与流相关配置一致的多个逻辑播放器将共享同一条物理拉流与解码会话（仅直播源支持），各自保有独立事件并可独立停止，待最后一个引用释放后才关闭底层连接与音频输出。
-- **视频解码策略（`Video.DecodingPolicy`）**：`Automatic` 使用平台默认偏好（Windows/Linux/Android 偏向硬解）；`SoftwareOnly` 禁用硬件解码；`HardwarePreferred` 允许在运行时自动回退软解；`HardwareRequired` 在无法建立硬解路径时直接报错。呈现方式独立于 `MediaOpenOptions`，由 WPF / Avalonia 的 `MediaView.PresentationMode` 控制。
-- **快照策略（`Video.SnapshotPolicy`）**：默认 `Disabled`，GPU 呈现保持零 CPU 回读；开启 `KeepLatestFrame` 后可获取最新 BGRA32 快照（注：在直接绑定 `D3D11Texture` 专用输出时为保持零回读不会开放快照能力）。
+- **视频解码策略与显存档位（`Video.DecodingPolicy` / `Video.HardwareMemoryProfile`）**：`DecodingPolicy` 控制软硬解选择（`Automatic` / `SoftwareOnly` / `HardwarePreferred` / `HardwareRequired`）；Windows D3D11VA 与 Linux VAAPI 默认按进程共享硬件设备池（带故障自动淘汰重试）并按档位动态分配 `extra_hw_frames`（`Balanced` / `HighQuality` / `LowMemory`，亦可显式设置 `HardwareDeviceSharing = Dedicated` 隔离每路设备）。呈现方式独立于 `MediaOpenOptions`，由 WPF / Avalonia 的 `MediaView.PresentationMode` 控制。
+- **快照与零重编码录制**：`Video.SnapshotPolicy` 支持 `Disabled`（零回读）、`OnDemand`（空闲零开销，调用 `CaptureSnapshotAsync` 时抓取单帧并支持内置 PNG/BMP 编码保存）与 `KeepLatestFrame`；支持通过 `StartRecordingAsync` / `StopRecordingAsync` 对流进行包级零重编码复写录制（MP4 / MKV / TS）。
 
 ## 音频输出与音画同步
 
