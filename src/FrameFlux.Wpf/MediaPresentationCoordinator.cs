@@ -139,6 +139,7 @@ internal sealed class MediaPresentationCoordinator : IDisposable
         }
 
         SetStretch(stretch);
+        _compositedOutput.ConfigureVideoOptions(options.Video);
         _nativePresenter.Visibility =
             plan.UsesNativeSurface ? Visibility.Visible : Visibility.Collapsed;
         _compositedOutput.Visibility =

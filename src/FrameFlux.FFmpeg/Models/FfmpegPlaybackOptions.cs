@@ -6,6 +6,10 @@ internal sealed class FfmpegPlaybackOptions
     public FfmpegVideoDecodingMode VideoDecodingMode { get; init; } = FfmpegVideoDecodingMode.HardwarePreferred;
 
     public FfmpegFrameDeliveryMode FrameDeliveryMode { get; init; } = FfmpegFrameDeliveryMode.CpuMemory;
+
+    public bool ShareHardwareDevice { get; init; } = true;
+
+    public int ExtraHardwareFrames { get; init; } = 3;
     
     public System.IntPtr ExternalHwDevice { get; init; }
 

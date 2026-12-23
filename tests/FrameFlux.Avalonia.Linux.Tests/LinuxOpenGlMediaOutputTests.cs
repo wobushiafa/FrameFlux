@@ -65,4 +65,102 @@ public sealed class LinuxOpenGlMediaOutputTests
         Assert.Equal(0.5f, vertices[8]);
         Assert.Equal(-0.5f, vertices[5]);
     }
+
+    [Fact]
+    public void SharedLinuxX11EglDisplayPool_SharesContextAndReleasesOnLastDispose()
+    {
+        var pool = new SharedLinuxX11EglDisplayPool();
+        var nextId = 10;
+        var created = 0;
+        var destroyed = new List<IntPtr>();
+
+        SharedLinuxX11EglResources Create()
+        {
+            created++;
+            var id = new IntPtr(nextId++);
+            return new SharedLinuxX11EglResources(id, id + 100, id + 200, id + 300, 0x21);
+        }
+
+        void Destroy(SharedLinuxX11EglResources resources) => destroyed.Add(resources.XDisplay);
+
+        var lease1 = pool.Acquire(Create, Destroy);
+        var lease2 = pool.Acquire(Create, Destroy);
+
+        Assert.Equal(1, created);
+        Assert.Equal(lease1.Resources, lease2.Resources);
+        Assert.Equal(1, pool.ActiveEntryCount);
+
+        lease1.Dispose();
+        Assert.Empty(destroyed);
+        Assert.Equal(1, pool.ActiveEntryCount);
+
+        lease2.Dispose();
+        Assert.Equal(0, pool.ActiveEntryCount);
+        Assert.Single(destroyed);
+        Assert.Equal(lease1.Resources.XDisplay, destroyed[0]);
+    }
+
+    [Fact]
+    public void SharedLinuxX11EglDisplayPool_ReportFailureEvictsOnlyStaleGeneration()
+    {
+        var pool = new SharedLinuxX11EglDisplayPool();
+        var nextId = 50;
+        var destroyed = new List<IntPtr>();
+
+        SharedLinuxX11EglResources Create()
+        {
+            var id = new IntPtr(nextId++);
+            return new SharedLinuxX11EglResources(id, id + 100, id + 200, id + 300, 0x21);
+        }
+
+        void Destroy(SharedLinuxX11EglResources resources) => destroyed.Add(resources.XDisplay);
+
+        var lease1 = pool.Acquire(Create, Destroy);
+        var lease2 = pool.Acquire(Create, Destroy);
+
+        lease1.ReportFailure();
+        Assert.Equal(0, pool.ActiveEntryCount);
+        Assert.Empty(destroyed); // Still held by lease1/lease2 until both dispose.
+
+        var lease3 = pool.Acquire(Create, Destroy);
+        Assert.NotEqual(lease1.Resources.XDisplay, lease3.Resources.XDisplay);
+        Assert.Equal(1, pool.ActiveEntryCount);
+
+        // Stale gen 1 failure/dispose must not evict gen 2.
+        lease2.ReportFailure();
+        lease1.Dispose();
+        lease2.Dispose();
+        Assert.Single(destroyed);
+        Assert.Equal(lease1.Resources.XDisplay, destroyed[0]);
+        Assert.Equal(1, pool.ActiveEntryCount);
+
+        lease3.Dispose();
+        Assert.Equal(0, pool.ActiveEntryCount);
+        Assert.Equal(2, destroyed.Count);
+    }
+
+    [Fact]
+    public void NativeSurface_ConfigureVideoOptionsControlsDisplayContextSharing()
+    {
+        using var output = new LinuxNativeSurfaceMediaOutput();
+        Assert.True(output.SharesDisplayContext);
+
+        output.ConfigureVideoOptions(new MediaVideoOptions
+        {
+            HardwareMemoryProfile = MediaHardwareMemoryProfile.HighQuality
+        });
+        Assert.True(output.SharesDisplayContext);
+
+        output.ConfigureVideoOptions(new MediaVideoOptions
+        {
+            HardwareDeviceSharing = MediaHardwareDeviceSharing.Dedicated
+        });
+        Assert.False(output.SharesDisplayContext);
+
+        output.ConfigureVideoOptions(new MediaVideoOptions
+        {
+            HardwareMemoryProfile = MediaHardwareMemoryProfile.LowMemory
+        });
+        Assert.True(output.SharesDisplayContext);
+    }
 }

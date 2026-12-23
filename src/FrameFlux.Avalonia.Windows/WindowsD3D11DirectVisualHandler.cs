@@ -20,7 +20,9 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
     private readonly Action<TimeSpan> _frameRendered;
     private readonly Action _presented;
     private readonly Action<Exception> _failed;
-    private readonly WindowsD3D11CompositionTexture _texture = new();
+    private readonly WindowsD3D11CompositionTexture _texture;
+    private readonly MediaCompositionOutputSizePolicy _sizePolicy = new();
+    private WindowsD3D11CompositionConfig _config;
     private IGlContext? _context;
     private WindowsD3D11EglImage? _imported;
     private GRBackendTexture? _backend;
@@ -42,12 +44,17 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
     private bool _consumerKeyPending;
 
     internal WindowsD3D11DirectVisualHandler(CompositorMediaFrameQueue frames,
-        Action presented, Action<Exception> failed, Action<TimeSpan> frameRendered)
+        Action presented, Action<Exception> failed, Action<TimeSpan> frameRendered,
+        WindowsD3D11CompositionConfig? initialConfig = null)
     {
         _frames = frames;
         _presented = presented;
         _failed = failed;
         _frameRendered = frameRendered;
+        _config = initialConfig ?? WindowsD3D11CompositionConfig.Default;
+        _texture = new WindowsD3D11CompositionTexture(
+            WindowsD3D11CompositionSynchronization.KeyedMutex,
+            _config.ShareStagingTexture);
     }
 
     public override void OnMessage(object message)
@@ -73,6 +80,15 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
             _fullInvalidationPending = false;
             _hasFrame = false;
             _notified = false;
+            _sizePolicy.Reset();
+            Invalidate();
+            return;
+        }
+        if (message is WindowsD3D11CompositionConfig config)
+        {
+            _config = config;
+            _texture.ShareStagingTexture = config.ShareStagingTexture;
+            _fullInvalidationPending = true;
             Invalidate();
             return;
         }
@@ -138,7 +154,22 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
             {
                 if (!frame.TryGetD3D11Texture(out var source))
                     throw new InvalidOperationException("Expected a D3D11 frame.");
-                if (_texture.RequiresReset(frame.Width, frame.Height, frame.Width, frame.Height, source))
+                var viewportWidth = EffectiveSize.X > 0
+                    ? (int)Math.Ceiling(EffectiveSize.X * _config.RenderScaling)
+                    : 0;
+                var viewportHeight = EffectiveSize.Y > 0
+                    ? (int)Math.Ceiling(EffectiveSize.Y * _config.RenderScaling)
+                    : 0;
+                var (outputWidth, outputHeight) = _sizePolicy.Resolve(
+                    frame.Width,
+                    frame.Height,
+                    viewportWidth,
+                    viewportHeight,
+                    ToCompositionStretchKind(_stretch),
+                    _config.ScalingMode,
+                    _config.MaximumWidth,
+                    _config.MaximumHeight);
+                if (_texture.RequiresReset(frame.Width, frame.Height, outputWidth, outputHeight, source))
                 {
                     if (_context is { IsLost: false })
                     {
@@ -152,7 +183,7 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
                     _texture.Reset();
                     _consumerKeyPending = false;
                 }
-                if (!_texture.TryPresent(frame.Width, frame.Height, frame.Width, frame.Height,
+                if (!_texture.TryPresent(frame.Width, frame.Height, outputWidth, outputHeight,
                         source, out output))
                     return;
                 _consumerKeyPending = true;
@@ -271,6 +302,7 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         else
             ReleaseImportedImage();
         _texture.Reset();
+        _sizePolicy.Reset();
         _context = null;
         _hasFrame = false;
         _notified = false;
@@ -290,4 +322,12 @@ internal sealed class WindowsD3D11DirectVisualHandler : CompositionCustomVisualH
         _imported = null;
         _generation = 0;
     }
+
+    private static CompositionStretchKind ToCompositionStretchKind(Stretch stretch) => stretch switch
+    {
+        Stretch.None => CompositionStretchKind.None,
+        Stretch.Fill => CompositionStretchKind.Fill,
+        Stretch.UniformToFill => CompositionStretchKind.UniformToFill,
+        _ => CompositionStretchKind.Uniform
+    };
 }

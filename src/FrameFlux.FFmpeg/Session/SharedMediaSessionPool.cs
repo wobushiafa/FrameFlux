@@ -58,7 +58,16 @@ internal sealed class SharedMediaSessionPool
     private sealed record SharedMediaSessionKey(string Source, MediaOpenOptions Options)
     {
         internal static SharedMediaSessionKey Create(MediaSource source, MediaOpenOptions options) =>
-            new(source.Uri.AbsoluteUri, options with { SessionSharing = MediaSessionSharingMode.Dedicated });
+            new(
+                source.Uri.AbsoluteUri,
+                options with
+                {
+                    SessionSharing = MediaSessionSharingMode.Dedicated,
+                    Video = options.Video with
+                    {
+                        CompositionScalingMode = MediaCompositionScalingMode.Automatic
+                    }
+                });
     }
 }
 

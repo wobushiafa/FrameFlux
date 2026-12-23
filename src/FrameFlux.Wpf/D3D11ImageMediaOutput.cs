@@ -13,14 +13,19 @@ namespace FrameFlux.Wpf;
 internal sealed class D3D11ImageMediaOutput :
     Image,
     IMediaVideoOutput,
+    IConfigurableMediaVideoOutput,
     IDisposable
 {
     private readonly LatestMediaFrameSlot _frameSlot = new();
     private readonly WindowsD3D11CompositionTexture _texture = new(
         WindowsD3D11CompositionSynchronization.Shared);
+    private readonly MediaCompositionOutputSizePolicy _sizePolicy = new();
     private readonly MediaPresentationFailureTracker _failureTracker = new();
     private readonly D3DImage _image = new();
     private readonly Action _presentPendingFrame;
+    private MediaCompositionScalingMode _scalingMode = MediaCompositionScalingMode.SourceResolution;
+    private int? _maximumWidth;
+    private int? _maximumHeight;
     private IDirect3DDevice9Ex? _device;
     private IDirect3DQuery9? _completionQuery;
     private IDirect3DTexture9? _sharedTexture;
@@ -51,6 +56,16 @@ internal sealed class D3D11ImageMediaOutput :
     public bool Supports(MediaFrameStorageKind storageKind, MediaPixelFormat pixelFormat) =>
         storageKind == MediaFrameStorageKind.D3D11Texture;
 
+    public void ConfigureVideoOptions(MediaVideoOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _scalingMode = options.ResolveCompositionScalingMode();
+        _maximumWidth = options.MaximumWidth;
+        _maximumHeight = options.MaximumHeight;
+        _texture.ShareStagingTexture =
+            options.HardwareMemoryProfile != MediaHardwareMemoryProfile.HighQuality;
+    }
+
     public bool TryPresent(IMediaFrameLease frame)
     {
         if (_disposed || _failureTracker.IsExhausted ||
@@ -77,6 +92,7 @@ internal sealed class D3D11ImageMediaOutput :
         _failureTracker.Reset();
         _presentationNotified = false;
         _frameSlot.ReleasePendingFrame();
+        _sizePolicy.Reset();
         ResetPresentationResources();
     }
 
@@ -131,11 +147,28 @@ internal sealed class D3D11ImageMediaOutput :
                 return;
             }
 
+            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+            var viewportWidth = RenderSize.Width > 0d
+                ? (int)Math.Ceiling(RenderSize.Width * dpi.DpiScaleX)
+                : 0;
+            var viewportHeight = RenderSize.Height > 0d
+                ? (int)Math.Ceiling(RenderSize.Height * dpi.DpiScaleY)
+                : 0;
+            var (outputWidth, outputHeight) = _sizePolicy.Resolve(
+                frame.Width,
+                frame.Height,
+                viewportWidth,
+                viewportHeight,
+                ToCompositionStretchKind(Stretch),
+                _scalingMode,
+                _maximumWidth,
+                _maximumHeight);
+
             if (_texture.RequiresReset(
                     frame.Width,
                     frame.Height,
-                    frame.Width,
-                    frame.Height,
+                    outputWidth,
+                    outputHeight,
                     sourceTexture))
             {
                 ResetPresentationResources();
@@ -144,8 +177,8 @@ internal sealed class D3D11ImageMediaOutput :
             if (!_texture.TryPresent(
                     frame.Width,
                     frame.Height,
-                    frame.Width,
-                    frame.Height,
+                    outputWidth,
+                    outputHeight,
                     sourceTexture,
                     out var compositionFrame))
             {
@@ -478,6 +511,15 @@ internal sealed class D3D11ImageMediaOutput :
             }
         }
     }
+
+    private static CompositionStretchKind ToCompositionStretchKind(
+        System.Windows.Media.Stretch stretch) => stretch switch
+    {
+        System.Windows.Media.Stretch.None => CompositionStretchKind.None,
+        System.Windows.Media.Stretch.Fill => CompositionStretchKind.Fill,
+        System.Windows.Media.Stretch.UniformToFill => CompositionStretchKind.UniformToFill,
+        _ => CompositionStretchKind.Uniform
+    };
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetDesktopWindow();

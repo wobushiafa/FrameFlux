@@ -115,6 +115,14 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
         }
 
         SetStretch(stretch);
+        if (_gpuOutput is IConfigurableMediaVideoOutput configurableGpuOutput)
+        {
+            configurableGpuOutput.ConfigureVideoOptions(options.Video);
+        }
+        if (_nativeOutput is IConfigurableMediaVideoOutput configurableNativeOutput)
+        {
+            configurableNativeOutput.ConfigureVideoOptions(options.Video);
+        }
         if (_gpuOutput is not null)
         {
             _gpuOutput.Surface.IsVisible = plan.UsesGpuComposition;

@@ -57,6 +57,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
 
     private readonly object _sync = new();
     private IntPtr _hwDeviceCtx;
+    private SharedWebRtcHardwareDevicePool.Lease? _sharedHwDeviceLease;
     private IntPtr _codecContext;
     private IntPtr _packet;
     private IntPtr _frame;
@@ -164,6 +165,37 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     /// Gets or sets a value indicating whether D3D11 hardware texture output is preferred and supported by the current presenter.
     /// </summary>
     public bool CanOutputD3D11Texture { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the high-level hardware memory profile balancing single-stream fidelity
+    /// and multi-stream density. Defaults to <see cref="MediaHardwareMemoryProfile.Balanced"/>.
+    /// </summary>
+    public MediaHardwareMemoryProfile HardwareMemoryProfile { get; set; } =
+        MediaHardwareMemoryProfile.Balanced;
+
+    /// <summary>
+    /// Gets or sets whether the Windows D3D11VA hardware device is shared across WebRTC
+    /// decoder instances or isolated per stream. Defaults to <see cref="MediaHardwareDeviceSharing.Automatic"/>.
+    /// </summary>
+    public MediaHardwareDeviceSharing HardwareDeviceSharing { get; set; } =
+        MediaHardwareDeviceSharing.Automatic;
+
+    /// <summary>
+    /// Gets or sets an optional explicit extra hardware frame count (0..32) reserved for
+    /// queued/presented D3D11 textures. When <c>null</c>, follows <see cref="HardwareMemoryProfile"/>.
+    /// </summary>
+    public int? ExtraHardwareFrames { get; set; }
+
+    internal bool IsUsingSharedHardwareDevice
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _sharedHwDeviceLease is not null;
+            }
+        }
+    }
 
     public FfmpegWebRtcVideoDecoder()
     {
@@ -651,72 +683,93 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             return false;
         }
 
-        var ctx = _allocContext3!(pCodec);
-        if (ctx == IntPtr.Zero)
-        {
-            return false;
-        }
+        var useSharedHardwareDevice = ResolveUseSharedHardwareDevice();
+        var extraHardwareFrames = ResolveExtraHardwareFrames();
+        var maxHardwareAttempts = useSharedHardwareDevice ? 2 : 1;
 
-        // Configure D3D11VA hardware acceleration on Windows if requested
-        if (DecodingPolicy != MediaVideoDecodingPolicy.SoftwareOnly &&
-            OperatingSystem.IsWindows() &&
-            _hwDeviceCtxCreate is not null &&
-            _codecGetHwConfig is not null)
+        for (var attempt = 0; attempt < maxHardwareAttempts; attempt++)
         {
-            try
+            var ctx = _allocContext3!(pCodec);
+            if (ctx == IntPtr.Zero)
             {
-                var devType = _hwDeviceFindTypeByName?.Invoke("d3d11va") ?? 7;
-                var hwPixFmt = FindHardwarePixelFormat(pCodec, devType);
-                if (hwPixFmt >= 0)
+                return false;
+            }
+
+            IsHardwareAccelerated = false;
+
+            // Configure D3D11VA hardware acceleration on Windows if requested
+            if (DecodingPolicy != MediaVideoDecodingPolicy.SoftwareOnly &&
+                OperatingSystem.IsWindows() &&
+                _hwDeviceCtxCreate is not null &&
+                _codecGetHwConfig is not null &&
+                _bufferRef is not null &&
+                _bufferUnref is not null)
+            {
+                try
                 {
-                    if (_hwDeviceCtx == IntPtr.Zero)
+                    var devType = _hwDeviceFindTypeByName?.Invoke("d3d11va") ?? 7;
+                    var hwPixFmt = FindHardwarePixelFormat(pCodec, devType);
+                    if (hwPixFmt >= 0)
                     {
-                        var createRes = _hwDeviceCtxCreate(ref _hwDeviceCtx, devType, IntPtr.Zero, IntPtr.Zero, 0);
-                        if (createRes < 0)
+                        var activeHwDevice = AcquireHardwareDeviceLocked(devType, useSharedHardwareDevice);
+                        if (activeHwDevice != IntPtr.Zero)
                         {
-                            _hwDeviceCtx = IntPtr.Zero;
-                        }
-                    }
+                            var devRef = _bufferRef(activeHwDevice);
+                            if (devRef != IntPtr.Zero)
+                            {
+                                _currentHwPixelFormat = hwPixFmt;
+                                HardwareFormats[ctx] = _currentHwPixelFormat;
+                                _getFormatPointer = Marshal.GetFunctionPointerForDelegate(GetFormatHandler);
 
-                    if (_hwDeviceCtx != IntPtr.Zero && _bufferRef is not null)
-                    {
-                        var devRef = _bufferRef(_hwDeviceCtx);
-                        if (devRef != IntPtr.Zero)
-                        {
-                            _currentHwPixelFormat = hwPixFmt;
-                            HardwareFormats[ctx] = _currentHwPixelFormat;
-                            _getFormatPointer = Marshal.GetFunctionPointerForDelegate(GetFormatHandler);
-
-                            // FFmpeg 7/8 x64: offset 192 = get_format, offset 560 = hw_device_ctx
-                            Marshal.WriteIntPtr(ctx, 192, _getFormatPointer);
-                            Marshal.WriteIntPtr(ctx, 560, devRef);
-                            IsHardwareAccelerated = true;
+                                // FFmpeg 7/8/9 x64: offset 192 = get_format, offset 560 = hw_device_ctx
+                                Marshal.WriteIntPtr(ctx, 192, _getFormatPointer);
+                                Marshal.WriteIntPtr(ctx, 560, devRef);
+                                if (CanOutputD3D11Texture && extraHardwareFrames > 0)
+                                {
+                                    _optSetInt?.Invoke(ctx, "extra_hw_frames", extraHardwareFrames, 0);
+                                }
+                                IsHardwareAccelerated = true;
+                            }
                         }
                     }
                 }
+                catch
+                {
+                    // Fallback to software if preferred
+                }
             }
-            catch
+
+            if (!IsHardwareAccelerated && DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired)
             {
-                // Fallback to software if preferred
+                FreeCodecContext(ref ctx);
+                throw new InvalidOperationException("Hardware decoding (D3D11VA) is required by policy, but failed to initialize.");
             }
 
-        }
+            if (!IsHardwareAccelerated)
+            {
+                ConfigureSoftwareThreading(ctx);
+            }
 
-        if (!IsHardwareAccelerated && DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired)
-        {
+            var openResult = _open2!(ctx, pCodec, IntPtr.Zero);
+            if (openResult >= 0)
+            {
+                _codecContext = ctx;
+                _currentCodec = codec;
+                return true;
+            }
+
             FreeCodecContext(ref ctx);
-            throw new InvalidOperationException("Hardware decoding (D3D11VA) is required by policy, but failed to initialize.");
-        }
+            if (IsHardwareAccelerated && _sharedHwDeviceLease is not null)
+            {
+                _sharedHwDeviceLease.ReportFailure();
+                _sharedHwDeviceLease.Dispose();
+                _sharedHwDeviceLease = null;
+                if (attempt + 1 < maxHardwareAttempts)
+                {
+                    continue;
+                }
+            }
 
-        if (!IsHardwareAccelerated)
-        {
-            ConfigureSoftwareThreading(ctx);
-        }
-
-        var openResult = _open2!(ctx, pCodec, IntPtr.Zero);
-        if (openResult < 0)
-        {
-            FreeCodecContext(ref ctx);
             if (IsHardwareAccelerated && DecodingPolicy == MediaVideoDecodingPolicy.HardwarePreferred)
             {
                 // Fallback to pure software decoding
@@ -734,12 +787,83 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
                     FreeCodecContext(ref ctx);
                 }
             }
+
             return false;
         }
 
-        _codecContext = ctx;
-        _currentCodec = codec;
-        return true;
+        return false;
+    }
+
+    private bool ResolveUseSharedHardwareDevice() =>
+        HardwareDeviceSharing != MediaHardwareDeviceSharing.Dedicated;
+
+    private int ResolveExtraHardwareFrames()
+    {
+        if (ExtraHardwareFrames is { } explicitCount)
+        {
+            return Math.Clamp(explicitCount, 0, 32);
+        }
+
+        return HardwareMemoryProfile switch
+        {
+            MediaHardwareMemoryProfile.HighQuality => 6,
+            MediaHardwareMemoryProfile.LowMemory => 2,
+            _ => 3
+        };
+    }
+
+    private IntPtr AcquireHardwareDeviceLocked(int devType, bool useShared)
+    {
+        if (useShared)
+        {
+            if (_hwDeviceCtx != IntPtr.Zero && _bufferUnref is not null)
+            {
+                _bufferUnref(ref _hwDeviceCtx);
+                _hwDeviceCtx = IntPtr.Zero;
+            }
+
+            if (_sharedHwDeviceLease is not null && _sharedHwDeviceLease.DeviceContext != IntPtr.Zero)
+            {
+                return _sharedHwDeviceLease.DeviceContext;
+            }
+
+            _sharedHwDeviceLease?.Dispose();
+            _sharedHwDeviceLease = null;
+            if (SharedWebRtcHardwareDevicePool.Shared.TryAcquire(
+                    "d3d11va",
+                    (out IntPtr created) =>
+                    {
+                        created = IntPtr.Zero;
+                        return _hwDeviceCtxCreate!(ref created, devType, IntPtr.Zero, IntPtr.Zero, 0);
+                    },
+                    buf => _bufferRef!(buf),
+                    (ref IntPtr buf) => _bufferUnref!(ref buf),
+                    out var lease) &&
+                lease is not null)
+            {
+                _sharedHwDeviceLease = lease;
+                return lease.DeviceContext;
+            }
+
+            return IntPtr.Zero;
+        }
+
+        if (_sharedHwDeviceLease is not null)
+        {
+            _sharedHwDeviceLease.Dispose();
+            _sharedHwDeviceLease = null;
+        }
+
+        if (_hwDeviceCtx == IntPtr.Zero)
+        {
+            var createRes = _hwDeviceCtxCreate!(ref _hwDeviceCtx, devType, IntPtr.Zero, IntPtr.Zero, 0);
+            if (createRes < 0)
+            {
+                _hwDeviceCtx = IntPtr.Zero;
+            }
+        }
+
+        return _hwDeviceCtx;
     }
 
     private void FallbackToSoftware(VideoCodecsEnum codec)
@@ -920,6 +1044,12 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             {
                 _frameFree!(ref _transferFrame);
                 _transferFrame = IntPtr.Zero;
+            }
+
+            if (_sharedHwDeviceLease is not null)
+            {
+                _sharedHwDeviceLease.Dispose();
+                _sharedHwDeviceLease = null;
             }
 
             if (_hwDeviceCtx != IntPtr.Zero && _bufferUnref is not null)

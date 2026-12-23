@@ -45,6 +45,8 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
     private const int GlVertexShader = 0x8B31;
 
     private readonly float[] _vertices = new float[24];
+    private bool _shareDisplayContext = true;
+    private SharedLinuxX11EglDisplayPool.Lease? _sharedDisplayLease;
     private IntPtr _xDisplay;
     private IntPtr _window;
     private IntPtr _colormap;
@@ -75,6 +77,12 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
     private bool _verticesUploaded;
     private bool _disposed;
 
+    internal bool ShareDisplayContext
+    {
+        get => _shareDisplayContext;
+        set => _shareDisplayContext = value;
+    }
+
     internal IntPtr CreateWindow(IntPtr parent)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -83,20 +91,30 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
             return _window;
         }
 
-        _xDisplay = XOpenDisplay(IntPtr.Zero);
-        if (_xDisplay == IntPtr.Zero)
-        {
-            throw new PlatformNotSupportedException("Unable to open the X11 display.");
-        }
-
         try
         {
-            var config = InitializeEglDisplayAndChooseConfig();
-            if (EglGetConfigAttrib(
-                    _eglDisplay, config, EglNativeVisualId, out var visualId) == 0)
+            IntPtr config;
+            int visualId;
+            if (_shareDisplayContext)
             {
-                throw new PlatformNotSupportedException(
-                    $"Unable to query the opaque EGL native visual (error 0x{EglGetError():X}).");
+                _sharedDisplayLease = SharedLinuxX11EglDisplayPool.Shared.Acquire(
+                    CreateSharedDisplayAndContext,
+                    DestroySharedDisplayAndContext);
+                var shared = _sharedDisplayLease.Resources;
+                _xDisplay = shared.XDisplay;
+                _eglDisplay = shared.EglDisplay;
+                _eglContext = shared.EglContext;
+                config = shared.EglConfig;
+                visualId = shared.NativeVisualId;
+            }
+            else
+            {
+                var dedicated = CreateSharedDisplayAndContext();
+                _xDisplay = dedicated.XDisplay;
+                _eglDisplay = dedicated.EglDisplay;
+                _eglContext = dedicated.EglContext;
+                config = dedicated.EglConfig;
+                visualId = dedicated.NativeVisualId;
             }
 
             var visualTemplate = new XVisualInfo
@@ -155,7 +173,7 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
 
             XMapWindow(_xDisplay, _window);
             XFlush(_xDisplay);
-            InitializeEglContext(config);
+            InitializeEglWindowSurface(config);
             return _window;
         }
         catch
@@ -375,11 +393,17 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
         {
             if (_eglContext != IntPtr.Zero && _eglSurface != IntPtr.Zero)
             {
-                EglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext);
-                _dmaBufInterop?.Release();
-                _dmaBufInterop = null;
-                ReleaseGlResources();
-                EglMakeCurrent(_eglDisplay, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (EglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) != 0)
+                {
+                    _dmaBufInterop?.Release();
+                    _dmaBufInterop = null;
+                    ReleaseGlResources();
+                    EglMakeCurrent(_eglDisplay, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                }
+                else
+                {
+                    _dmaBufInterop = null;
+                }
             }
             else
             {
@@ -390,13 +414,6 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
                 EglDestroySurface(_eglDisplay, _eglSurface);
                 _eglSurface = IntPtr.Zero;
             }
-            if (_eglContext != IntPtr.Zero)
-            {
-                EglDestroyContext(_eglDisplay, _eglContext);
-                _eglContext = IntPtr.Zero;
-            }
-            EglTerminate(_eglDisplay);
-            _eglDisplay = IntPtr.Zero;
         }
         if (_window != IntPtr.Zero && _xDisplay != IntPtr.Zero)
         {
@@ -408,11 +425,29 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
             XFreeColormap(_xDisplay, _colormap);
             _colormap = IntPtr.Zero;
         }
-        if (_xDisplay != IntPtr.Zero)
+        if (_xDisplay != IntPtr.Zero && _sharedDisplayLease is not null)
         {
-            XCloseDisplay(_xDisplay);
+            XFlush(_xDisplay);
+        }
+
+        if (_sharedDisplayLease is not null)
+        {
+            var lease = _sharedDisplayLease;
+            _sharedDisplayLease = null;
+            _eglContext = IntPtr.Zero;
+            _eglDisplay = IntPtr.Zero;
+            _xDisplay = IntPtr.Zero;
+            lease.Dispose();
+        }
+        else
+        {
+            DestroySharedDisplayAndContext(
+                new SharedLinuxX11EglResources(_xDisplay, _eglDisplay, IntPtr.Zero, _eglContext, 0));
+            _eglContext = IntPtr.Zero;
+            _eglDisplay = IntPtr.Zero;
             _xDisplay = IntPtr.Zero;
         }
+
         _gl = null;
     }
 
@@ -438,67 +473,108 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
 
     void ILinuxDmaBufGlApi.DeleteTexture(int texture) => _gl!.DeleteTexture(texture);
 
-    private IntPtr InitializeEglDisplayAndChooseConfig()
+    private static SharedLinuxX11EglResources CreateSharedDisplayAndContext()
     {
-        _eglDisplay = EglGetDisplay(_xDisplay);
-        if (_eglDisplay == IntPtr.Zero || EglInitialize(_eglDisplay, out _, out _) == 0)
+        var xDisplay = XOpenDisplay(IntPtr.Zero);
+        if (xDisplay == IntPtr.Zero)
         {
-            throw new PlatformNotSupportedException(
-                $"Unable to initialize EGL for X11 (error 0x{EglGetError():X}).");
-        }
-        if (EglBindApi(EglOpenGlEsApi) == 0)
-        {
-            throw new PlatformNotSupportedException("EGL cannot bind the OpenGL ES API.");
+            throw new PlatformNotSupportedException("Unable to open the X11 display.");
         }
 
-        var configAttributes = new[]
+        var eglDisplay = IntPtr.Zero;
+        var eglContext = IntPtr.Zero;
+        try
         {
-            EglSurfaceType, EglWindowBit,
-            EglRenderableType, EglOpenGlEs3Bit,
-            EglRedSize, 8,
-            EglGreenSize, 8,
-            EglBlueSize, 8,
-            EglAlphaSize, 0,
-            EglNone
-        };
-        var configs = new IntPtr[64];
-        if (EglChooseConfig(
-                _eglDisplay, configAttributes, configs, configs.Length, out var count) == 0 ||
-            count == 0)
-        {
-            throw new PlatformNotSupportedException("No compatible X11 EGL configuration was found.");
-        }
-
-        var config = IntPtr.Zero;
-        for (var index = 0; index < Math.Min(count, configs.Length); index++)
-        {
-            if (EglGetConfigAttrib(
-                    _eglDisplay, configs[index], EglAlphaSize, out var alphaSize) != 0 &&
-                alphaSize == 0)
+            eglDisplay = EglGetDisplay(xDisplay);
+            if (eglDisplay == IntPtr.Zero || EglInitialize(eglDisplay, out _, out _) == 0)
             {
-                config = configs[index];
-                break;
+                throw new PlatformNotSupportedException(
+                    $"Unable to initialize EGL for X11 (error 0x{EglGetError():X}).");
             }
-        }
-        if (config == IntPtr.Zero)
-        {
-            throw new PlatformNotSupportedException(
-                "The X11 EGL driver has no opaque window configuration.");
-        }
+            if (EglBindApi(EglOpenGlEsApi) == 0)
+            {
+                throw new PlatformNotSupportedException("EGL cannot bind the OpenGL ES API.");
+            }
 
-        return config;
+            var configAttributes = new[]
+            {
+                EglSurfaceType, EglWindowBit,
+                EglRenderableType, EglOpenGlEs3Bit,
+                EglRedSize, 8,
+                EglGreenSize, 8,
+                EglBlueSize, 8,
+                EglAlphaSize, 0,
+                EglNone
+            };
+            var configs = new IntPtr[64];
+            if (EglChooseConfig(
+                    eglDisplay, configAttributes, configs, configs.Length, out var count) == 0 ||
+                count == 0)
+            {
+                throw new PlatformNotSupportedException("No compatible X11 EGL configuration was found.");
+            }
+
+            var config = IntPtr.Zero;
+            for (var index = 0; index < Math.Min(count, configs.Length); index++)
+            {
+                if (EglGetConfigAttrib(
+                        eglDisplay, configs[index], EglAlphaSize, out var alphaSize) != 0 &&
+                    alphaSize == 0)
+                {
+                    config = configs[index];
+                    break;
+                }
+            }
+            if (config == IntPtr.Zero)
+            {
+                throw new PlatformNotSupportedException(
+                    "The X11 EGL driver has no opaque window configuration.");
+            }
+
+            if (EglGetConfigAttrib(
+                    eglDisplay, config, EglNativeVisualId, out var visualId) == 0)
+            {
+                throw new PlatformNotSupportedException(
+                    $"Unable to query the opaque EGL native visual (error 0x{EglGetError():X}).");
+            }
+
+            eglContext = EglCreateContext(
+                eglDisplay, config, IntPtr.Zero,
+                [EglContextClientVersion, 3, EglNone]);
+            if (eglContext == IntPtr.Zero)
+            {
+                throw new PlatformNotSupportedException(
+                    $"Unable to create the X11 EGL context (error 0x{EglGetError():X}).");
+            }
+
+            return new SharedLinuxX11EglResources(xDisplay, eglDisplay, config, eglContext, visualId);
+        }
+        catch
+        {
+            DestroySharedDisplayAndContext(
+                new SharedLinuxX11EglResources(xDisplay, eglDisplay, IntPtr.Zero, eglContext, 0));
+            throw;
+        }
     }
 
-    private void InitializeEglContext(IntPtr config)
+    private static void DestroySharedDisplayAndContext(SharedLinuxX11EglResources resources)
     {
-        _eglContext = EglCreateContext(
-            _eglDisplay, config, IntPtr.Zero,
-            [EglContextClientVersion, 3, EglNone]);
-        if (_eglContext == IntPtr.Zero)
+        if (resources.EglDisplay != IntPtr.Zero)
         {
-            throw new PlatformNotSupportedException(
-                $"Unable to create the X11 EGL context (error 0x{EglGetError():X}).");
+            if (resources.EglContext != IntPtr.Zero)
+            {
+                EglDestroyContext(resources.EglDisplay, resources.EglContext);
+            }
+            EglTerminate(resources.EglDisplay);
         }
+        if (resources.XDisplay != IntPtr.Zero)
+        {
+            XCloseDisplay(resources.XDisplay);
+        }
+    }
+
+    private void InitializeEglWindowSurface(IntPtr config)
+    {
         _eglSurface = EglCreateWindowSurface(
             _eglDisplay, config, _window, [EglNone]);
         if (_eglSurface == IntPtr.Zero)
@@ -588,6 +664,7 @@ internal sealed class LinuxX11EglPresenter : ILinuxDmaBufGlApi, IDisposable
     {
         if (EglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) == 0)
         {
+            _sharedDisplayLease?.ReportFailure();
             throw new InvalidOperationException(
                 $"Unable to activate the X11 EGL video context (error 0x{EglGetError():X}).");
         }

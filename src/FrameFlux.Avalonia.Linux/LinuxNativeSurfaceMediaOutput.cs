@@ -10,6 +10,7 @@ namespace FrameFlux.Avalonia;
 internal sealed class LinuxNativeSurfaceMediaOutput :
     NativeControlHost,
     IAvaloniaPlatformMediaOutput,
+    IConfigurableMediaVideoOutput,
     IDisposable
 {
     private readonly LatestMediaFrameSlot _frameSlot = new();
@@ -43,6 +44,15 @@ internal sealed class LinuxNativeSurfaceMediaOutput :
         storageKind == MediaFrameStorageKind.DmaBuf ||
         (storageKind == MediaFrameStorageKind.CpuMemory &&
          pixelFormat == MediaPixelFormat.Bgra32);
+
+    public void ConfigureVideoOptions(MediaVideoOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _presenter.ShareDisplayContext =
+            options.ResolveHardwareDeviceSharing() != MediaHardwareDeviceSharing.Dedicated;
+    }
+
+    internal bool SharesDisplayContext => _presenter.ShareDisplayContext;
 
     public event EventHandler? FramePresented;
 

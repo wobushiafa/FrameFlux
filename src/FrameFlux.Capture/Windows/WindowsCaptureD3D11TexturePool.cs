@@ -9,16 +9,21 @@ using Vortice.Mathematics;
 namespace FrameFlux.Capture;
 
 /// <summary>
-/// Manages 16-slice D3D11 BGRA32 and NV12 texture arrays for GPU composition / swapchain presentation.
+/// Manages pooled D3D11 BGRA32 and NV12 texture arrays for GPU composition / swapchain presentation.
 /// Supports GPU-to-GPU copies from Media Foundation DXGI samples, direct NV12 uploads (2.67x less
 /// PCIe bandwidth than BGRA), and BGRA fallback uploads.
 /// </summary>
 internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICaptureD3D11SliceReleaser
 {
-    private const int SliceCount = 16;
+    internal const int DefaultSliceCount = 6;
+    private const int MinimumSliceCount = 3;
+    private const int MaximumSliceCount = 16;
     private const int Nv12StagingRingCount = 3;
 
     private readonly object _sync = new();
+    private readonly int _sliceCount;
+    private readonly bool _shareDevice;
+    private SharedCaptureD3D11DevicePool.Lease? _sharedDeviceLease;
     private ID3D11Device? _device;
     private ID3D11DeviceContext? _context;
     private ID3D11Multithread? _multithread;
@@ -27,7 +32,7 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
 
     private ID3D11Texture2D? _bgraTextureArray;
     private IntPtr _currentBgraTexturePtr;
-    private readonly bool[] _bgraSliceInUse = new bool[SliceCount];
+    private readonly bool[] _bgraSliceInUse;
     private int _bgraWidth;
     private int _bgraHeight;
     private int _nextBgraSlice;
@@ -36,12 +41,46 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
     private ID3D11Texture2D[]? _nv12StagingTextures;
     private int _nextNv12Staging;
     private IntPtr _currentNv12TexturePtr;
-    private readonly bool[] _nv12SliceInUse = new bool[SliceCount];
+    private readonly bool[] _nv12SliceInUse;
     private int _nv12Width;
     private int _nv12Height;
     private int _nextNv12Slice;
 
     private bool _disposed;
+
+    internal WindowsCaptureD3D11TexturePool(
+        int sliceCount = DefaultSliceCount,
+        bool shareDevice = true)
+    {
+        _sliceCount = Math.Clamp(sliceCount, MinimumSliceCount, MaximumSliceCount);
+        _shareDevice = shareDevice;
+        _bgraSliceInUse = new bool[_sliceCount];
+        _nv12SliceInUse = new bool[_sliceCount];
+    }
+
+    internal int SliceCount => _sliceCount;
+
+    internal bool SharesDevice => _shareDevice;
+
+    internal static int ResolveSliceCount(MediaVideoOptions? videoOptions)
+    {
+        if (videoOptions is null)
+        {
+            return DefaultSliceCount;
+        }
+
+        if (videoOptions.ExtraHardwareFrames is { } explicitExtra)
+        {
+            return Math.Clamp(explicitExtra + 2, MinimumSliceCount, MaximumSliceCount);
+        }
+
+        return videoOptions.HardwareMemoryProfile switch
+        {
+            MediaHardwareMemoryProfile.HighQuality => 12,
+            MediaHardwareMemoryProfile.LowMemory => 4,
+            _ => DefaultSliceCount
+        };
+    }
 
     /// <summary>
     /// Ensures the D3D11 device exists and returns an AddRef'd native ID3D11Device pointer
@@ -499,12 +538,13 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
 
     private static int FindAvailableSlice(bool[] sliceInUse, ref int nextSlice)
     {
-        for (var i = 0; i < SliceCount; i++)
+        var count = sliceInUse.Length;
+        for (var i = 0; i < count; i++)
         {
-            var candidate = (nextSlice + i) % SliceCount;
+            var candidate = (nextSlice + i) % count;
             if (!sliceInUse[candidate])
             {
-                nextSlice = (candidate + 1) % SliceCount;
+                nextSlice = (candidate + 1) % count;
                 return candidate;
             }
         }
@@ -520,30 +560,68 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             return;
         }
 
-        var creationFlags = DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport;
-        var featureLevels = new[]
+        try
         {
-            FeatureLevel.Level_11_1,
-            FeatureLevel.Level_11_0,
-            FeatureLevel.Level_10_1,
-            FeatureLevel.Level_10_0
-        };
+            if (_shareDevice)
+            {
+                _sharedDeviceLease = SharedCaptureD3D11DevicePool.Shared.Acquire();
+                _device = _sharedDeviceLease.Device;
+                _context = _sharedDeviceLease.Context;
+                _multithread = _sharedDeviceLease.Multithread;
+            }
+            else
+            {
+                var creationFlags = DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport;
+                var featureLevels = new[]
+                {
+                    FeatureLevel.Level_11_1,
+                    FeatureLevel.Level_11_0,
+                    FeatureLevel.Level_10_1,
+                    FeatureLevel.Level_10_0
+                };
 
-        D3D11.D3D11CreateDevice(
-            null,
-            DriverType.Hardware,
-            creationFlags,
-            featureLevels,
-            out _device,
-            out _context).CheckError();
+                D3D11.D3D11CreateDevice(
+                    null,
+                    DriverType.Hardware,
+                    creationFlags,
+                    featureLevels,
+                    out _device,
+                    out _context).CheckError();
 
-        _multithread = _device!.QueryInterfaceOrNull<ID3D11Multithread>() ??
-                       _context?.QueryInterfaceOrNull<ID3D11Multithread>();
-        _multithread?.SetMultithreadProtected(true);
-        _copyCompletionQuery = _device.CreateQuery(QueryType.Event, QueryFlags.None);
+                _multithread = _device!.QueryInterfaceOrNull<ID3D11Multithread>() ??
+                               _context?.QueryInterfaceOrNull<ID3D11Multithread>();
+                _multithread?.SetMultithreadProtected(true);
+            }
 
-        var nv12Support = _device.CheckFormatSupport(Format.NV12);
-        _supportsNv12Texture = (nv12Support & (FormatSupport.Texture2D | FormatSupport.DecoderOutput)) != 0;
+            _copyCompletionQuery = _device.CreateQuery(QueryType.Event, QueryFlags.None);
+
+            var nv12Support = _device.CheckFormatSupport(Format.NV12);
+            _supportsNv12Texture = (nv12Support & (FormatSupport.Texture2D | FormatSupport.DecoderOutput)) != 0;
+        }
+        catch
+        {
+            _copyCompletionQuery?.Dispose();
+            _copyCompletionQuery = null;
+            if (_sharedDeviceLease is not null)
+            {
+                _sharedDeviceLease.ReportFailure();
+                _multithread = null;
+                _context = null;
+                _device = null;
+                _sharedDeviceLease.Dispose();
+                _sharedDeviceLease = null;
+            }
+            else
+            {
+                _multithread?.Dispose();
+                _multithread = null;
+                _context?.Dispose();
+                _context = null;
+                _device?.Dispose();
+                _device = null;
+            }
+            throw;
+        }
     }
 
     private void WaitForCopyCompletion(
@@ -600,7 +678,7 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             Width = checked((uint)width),
             Height = checked((uint)height),
             MipLevels = 1,
-            ArraySize = SliceCount,
+            ArraySize = checked((uint)_sliceCount),
             Format = Format.B8G8R8A8_UNorm,
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
@@ -634,7 +712,7 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             Width = checked((uint)width),
             Height = checked((uint)height),
             MipLevels = 1,
-            ArraySize = SliceCount,
+            ArraySize = checked((uint)_sliceCount),
             Format = Format.NV12,
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
@@ -734,12 +812,23 @@ internal sealed unsafe class WindowsCaptureD3D11TexturePool : IDisposable, ICapt
             DisposeNv12Textures();
             _copyCompletionQuery?.Dispose();
             _copyCompletionQuery = null;
-            _multithread?.Dispose();
-            _multithread = null;
-            _context?.Dispose();
-            _context = null;
-            _device?.Dispose();
-            _device = null;
+            if (_sharedDeviceLease is not null)
+            {
+                _multithread = null;
+                _context = null;
+                _device = null;
+                _sharedDeviceLease.Dispose();
+                _sharedDeviceLease = null;
+            }
+            else
+            {
+                _multithread?.Dispose();
+                _multithread = null;
+                _context?.Dispose();
+                _context = null;
+                _device?.Dispose();
+                _device = null;
+            }
         }
     }
 }

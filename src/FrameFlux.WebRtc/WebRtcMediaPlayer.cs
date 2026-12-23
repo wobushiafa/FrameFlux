@@ -627,6 +627,12 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
                 _reconnectRecoveryCount = 0;
                 _reconnectNextDelay = TimeSpan.Zero;
                 _decoder.DecodingPolicy = _options.Video.DecodingPolicy;
+                if (_decoder is FfmpegWebRtcVideoDecoder ffmpegVideoDecoder)
+                {
+                    ffmpegVideoDecoder.HardwareMemoryProfile = _options.Video.HardwareMemoryProfile;
+                    ffmpegVideoDecoder.HardwareDeviceSharing = _options.Video.HardwareDeviceSharing;
+                    ffmpegVideoDecoder.ExtraHardwareFrames = _options.Video.ExtraHardwareFrames;
+                }
                 UpdateDecoderOutputPreferences();
             }
 

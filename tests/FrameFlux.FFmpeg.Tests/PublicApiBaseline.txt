@@ -79,6 +79,10 @@ class FrameFlux.MediaCapabilities : System.IEquatable<FrameFlux.MediaCapabilitie
   property System.Boolean CanSeek { get; init; }
   property System.Boolean IsLive { get; init; }
   property FrameFlux.MediaCapabilities None { get; }
+enum FrameFlux.MediaCompositionScalingMode : System.Int32
+  Automatic = 0
+  SourceResolution = 1
+  ViewportAdaptive = 2
 struct FrameFlux.MediaCpuFrameBuffer : System.IEquatable<FrameFlux.MediaCpuFrameBuffer>
   constructor MediaCpuFrameBuffer(System.IntPtr Buffer, System.Int32 Size, System.IntPtr Plane0, System.IntPtr Plane1, System.IntPtr Plane2, System.Int32 Plane0Stride, System.Int32 Plane1Stride, System.Int32 Plane2Stride)
   property System.IntPtr Buffer { get; init; }
@@ -127,6 +131,14 @@ enum FrameFlux.MediaFrameStorageKind : System.Int32
   CpuMemory = 0
   D3D11Texture = 1
   DmaBuf = 2
+enum FrameFlux.MediaHardwareDeviceSharing : System.Int32
+  Automatic = 0
+  Shared = 1
+  Dedicated = 2
+enum FrameFlux.MediaHardwareMemoryProfile : System.Int32
+  Balanced = 0
+  HighQuality = 1
+  LowMemory = 2
 enum FrameFlux.MediaLatencyMode : System.Int32
   Default = 0
   Low = 1
@@ -291,11 +303,18 @@ class FrameFlux.MediaVideoFrame : System.IEquatable<FrameFlux.MediaVideoFrame>
   property System.Int32 Width { get; init; }
 class FrameFlux.MediaVideoOptions : System.IEquatable<FrameFlux.MediaVideoOptions>
   constructor MediaVideoOptions()
+  property FrameFlux.MediaCompositionScalingMode CompositionScalingMode { get; init; }
   property FrameFlux.MediaVideoDecodingPolicy DecodingPolicy { get; init; }
+  property System.Int32? ExtraHardwareFrames { get; init; }
+  property FrameFlux.MediaHardwareDeviceSharing HardwareDeviceSharing { get; init; }
+  property FrameFlux.MediaHardwareMemoryProfile HardwareMemoryProfile { get; init; }
   property System.Double? MaximumFrameRate { get; init; }
   property System.Int32? MaximumHeight { get; init; }
   property System.Int32? MaximumWidth { get; init; }
   property FrameFlux.MediaSnapshotPolicy SnapshotPolicy { get; init; }
+  method FrameFlux.MediaCompositionScalingMode ResolveCompositionScalingMode()
+  method FrameFlux.MediaHardwareDeviceSharing ResolveHardwareDeviceSharing()
+  method System.Int32 ResolveExtraHardwareFrames(FrameFlux.MediaSessionSharingMode sessionSharing = Dedicated)
 enum FrameFlux.MediaVideoPresentationMode : System.Int32
   Automatic = 0
   SoftwareBitmap = 1

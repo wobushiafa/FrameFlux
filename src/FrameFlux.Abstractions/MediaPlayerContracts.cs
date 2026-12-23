@@ -180,18 +180,89 @@ public sealed record MediaReconnectOptions
 
 public sealed record MediaVideoOptions
 {
+    internal const int MaximumExtraHardwareFrames = 32;
+
     public MediaVideoDecodingPolicy DecodingPolicy { get; init; } = MediaVideoDecodingPolicy.Automatic;
     public int? MaximumWidth { get; init; }
     public int? MaximumHeight { get; init; }
     public double? MaximumFrameRate { get; init; }
     public MediaSnapshotPolicy SnapshotPolicy { get; init; } = MediaSnapshotPolicy.Disabled;
 
+    /// <summary>
+    /// High-level hardware memory and rendering preset balancing single-stream headroom
+    /// (<see cref="MediaHardwareMemoryProfile.HighQuality"/>) and multi-stream density
+    /// (<see cref="MediaHardwareMemoryProfile.LowMemory"/>). Both <see cref="MediaHardwareMemoryProfile.Balanced"/>
+    /// and <see cref="MediaHardwareMemoryProfile.HighQuality"/> preserve native source resolution.
+    /// Defaults to <see cref="MediaHardwareMemoryProfile.Balanced"/>.
+    /// </summary>
+    public MediaHardwareMemoryProfile HardwareMemoryProfile { get; init; } =
+        MediaHardwareMemoryProfile.Balanced;
+
+    /// <summary>
+    /// Controls whether hardware decoder devices (such as Windows D3D11 or Linux VAAPI)
+    /// are shared across streams or isolated per stream. Defaults to
+    /// <see cref="MediaHardwareDeviceSharing.Automatic"/>, which shares a hardware device
+    /// across streams with automatic failure recovery; set to
+    /// <see cref="MediaHardwareDeviceSharing.Dedicated"/> to isolate each stream on its own device.
+    /// </summary>
+    public MediaHardwareDeviceSharing HardwareDeviceSharing { get; init; } =
+        MediaHardwareDeviceSharing.Automatic;
+
+    /// <summary>
+    /// Controls how intermediate GPU composition textures are sized relative to the source
+    /// frame and control viewport. Defaults to
+    /// <see cref="MediaCompositionScalingMode.Automatic"/>, which follows
+    /// <see cref="HardwareMemoryProfile"/>.
+    /// </summary>
+    public MediaCompositionScalingMode CompositionScalingMode { get; init; } =
+        MediaCompositionScalingMode.Automatic;
+
+    /// <summary>
+    /// Optional explicit number of extra hardware decoder surfaces reserved for queued/presented
+    /// frames (0..32). When <c>null</c>, FrameFlux picks a lean default based on
+    /// <see cref="HardwareMemoryProfile"/> and <see cref="MediaOpenOptions.SessionSharing"/>.
+    /// </summary>
+    public int? ExtraHardwareFrames { get; init; }
+
+    public MediaHardwareDeviceSharing ResolveHardwareDeviceSharing() =>
+        HardwareDeviceSharing == MediaHardwareDeviceSharing.Dedicated
+            ? MediaHardwareDeviceSharing.Dedicated
+            : MediaHardwareDeviceSharing.Shared;
+
+    public MediaCompositionScalingMode ResolveCompositionScalingMode() =>
+        CompositionScalingMode != MediaCompositionScalingMode.Automatic
+            ? CompositionScalingMode
+            : HardwareMemoryProfile == MediaHardwareMemoryProfile.LowMemory
+                ? MediaCompositionScalingMode.ViewportAdaptive
+                : MediaCompositionScalingMode.SourceResolution;
+
+    public int ResolveExtraHardwareFrames(
+        MediaSessionSharingMode sessionSharing = MediaSessionSharingMode.Dedicated) =>
+        ExtraHardwareFrames ?? (HardwareMemoryProfile, sessionSharing) switch
+        {
+            (MediaHardwareMemoryProfile.HighQuality, _) => 8,
+            (MediaHardwareMemoryProfile.LowMemory, MediaSessionSharingMode.Shared) => 4,
+            (MediaHardwareMemoryProfile.LowMemory, _) => 2,
+            (_, MediaSessionSharingMode.Shared) => 8,
+            _ => 3
+        };
+
     internal void Validate()
     {
         ValidateEnum(DecodingPolicy, nameof(DecodingPolicy));
         ValidateEnum(SnapshotPolicy, nameof(SnapshotPolicy));
+        ValidateEnum(HardwareMemoryProfile, nameof(HardwareMemoryProfile));
+        ValidateEnum(HardwareDeviceSharing, nameof(HardwareDeviceSharing));
+        ValidateEnum(CompositionScalingMode, nameof(CompositionScalingMode));
         ValidatePositive(MaximumWidth, nameof(MaximumWidth));
         ValidatePositive(MaximumHeight, nameof(MaximumHeight));
+        if (ExtraHardwareFrames is < 0 or > MaximumExtraHardwareFrames)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ExtraHardwareFrames),
+                ExtraHardwareFrames,
+                $"Extra hardware frames must be between 0 and {MaximumExtraHardwareFrames}.");
+        }
         if (MaximumFrameRate is { } frameRate &&
             (frameRate <= 0 || double.IsNaN(frameRate) || double.IsInfinity(frameRate)))
             throw new ArgumentOutOfRangeException(nameof(MaximumFrameRate), frameRate, "Maximum frame rate must be finite and greater than zero.");
@@ -276,6 +347,27 @@ public enum MediaVideoDecodingPolicy
     SoftwareOnly,
     HardwarePreferred,
     HardwareRequired
+}
+
+public enum MediaHardwareMemoryProfile
+{
+    Balanced,
+    HighQuality,
+    LowMemory
+}
+
+public enum MediaHardwareDeviceSharing
+{
+    Automatic,
+    Shared,
+    Dedicated
+}
+
+public enum MediaCompositionScalingMode
+{
+    Automatic,
+    SourceResolution,
+    ViewportAdaptive
 }
 
 public enum MediaSnapshotPolicy

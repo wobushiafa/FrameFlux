@@ -96,7 +96,10 @@ internal sealed unsafe class WindowsMediaFoundationCaptureBackend : ICaptureBack
                     WindowsMediaFoundationInterop.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
                     1);
 
-                _d3d11Pool ??= new WindowsCaptureD3D11TexturePool();
+                var shareCaptureDevice =
+                    openOptions.Video.ResolveHardwareDeviceSharing() != MediaHardwareDeviceSharing.Dedicated;
+                var captureSliceCount = WindowsCaptureD3D11TexturePool.ResolveSliceCount(openOptions.Video);
+                _d3d11Pool ??= new WindowsCaptureD3D11TexturePool(captureSliceCount, shareCaptureDevice);
                 if (_d3d11Pool.TryGetDeviceNativePointer(out var d3d11DevicePtr))
                 {
                     actualHardwareActive = true;

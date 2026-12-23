@@ -7,10 +7,12 @@ internal interface IHardwareDecoderContext : IDisposable
 {
     string BackendName { get; }
     bool SupportsDirectFrameOutput { get; }
+    bool IsSharedDevice { get; }
     long LastTransferTicks { get; }
     bool IsHardwareFrame(IntPtr frame);
     int Transfer(IntPtr source, out IntPtr destination);
     int Export(IntPtr source, out IntPtr destination);
+    void ReportDeviceFailure();
 }
 
 internal static class HardwareDecoderContextFactory
@@ -23,7 +25,8 @@ internal static class HardwareDecoderContextFactory
         IntPtr decoder,
         IntPtr codecContext,
         out IHardwareDecoderContext? context,
-        out string error)
+        out string error,
+        bool shareHardwareDevice = true)
     {
         var backend = GetBackend();
         if (backend is null)
@@ -35,7 +38,7 @@ internal static class HardwareDecoderContextFactory
 
         var created = FFmpegHardwareDecoderContext.TryCreate(
             api, decoder, codecContext, backend.Value,
-            out var hardwareContext, out error);
+            out var hardwareContext, out error, shareHardwareDevice);
         context = hardwareContext;
         return created;
     }
@@ -60,6 +63,7 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, int> Formats = new();
     private IntPtr _codecContext;
     private IntPtr _deviceContext;
+    private HardwareDeviceContextPool.Lease? _sharedDeviceLease;
     private IntPtr _transferFrame;
     private int _hardwarePixelFormat = -1;
     private int _drmPrimePixelFormat = -1;
@@ -76,6 +80,7 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
 
     public string BackendName => _backend.DisplayName;
     public bool SupportsDirectFrameOutput => _backend.SupportsDirectFrameOutput;
+    public bool IsSharedDevice => _sharedDeviceLease is not null;
     public long LastTransferTicks { get; private set; }
 
     internal static bool TryCreate(
@@ -84,7 +89,8 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
         IntPtr codecContext,
         HardwareDecoderBackend backend,
         out FFmpegHardwareDecoderContext? context,
-        out string error)
+        out string error,
+        bool shareHardwareDevice = true)
     {
         context = null;
         if (!FFmpegAbi.SupportsHardwareDecoderLayout(api.CodecMajorVersion))
@@ -124,13 +130,46 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
                 return false;
             }
 
-            var result = hardwareApi.AvHardwareDeviceContextCreate(
-                ref candidate._deviceContext, deviceType,
-                IntPtr.Zero, IntPtr.Zero, 0);
-            if (result < 0)
+            IntPtr activeDeviceContext;
+            if (shareHardwareDevice)
             {
-                error = $"av_hwdevice_ctx_create: {api.FormatError(result)} ({result})";
-                return false;
+                if (!HardwareDeviceContextPool.Shared.TryAcquire(
+                        backend.DeviceTypeName,
+                        (out IntPtr createdDevice) =>
+                        {
+                            createdDevice = IntPtr.Zero;
+                            return hardwareApi.AvHardwareDeviceContextCreate(
+                                ref createdDevice,
+                                deviceType,
+                                IntPtr.Zero,
+                                IntPtr.Zero,
+                                0);
+                        },
+                        buffer => hardwareApi.AvBufferReference(buffer),
+                        (ref IntPtr buffer) => hardwareApi.AvBufferUnreference(ref buffer),
+                        out var sharedLease,
+                        out var acquireError) ||
+                    sharedLease is null)
+                {
+                    error = $"av_hwdevice_ctx_create: {api.FormatError(acquireError)} ({acquireError})";
+                    return false;
+                }
+
+                candidate._sharedDeviceLease = sharedLease;
+                activeDeviceContext = sharedLease.DeviceContext;
+            }
+            else
+            {
+                var result = hardwareApi.AvHardwareDeviceContextCreate(
+                    ref candidate._deviceContext, deviceType,
+                    IntPtr.Zero, IntPtr.Zero, 0);
+                if (result < 0)
+                {
+                    error = $"av_hwdevice_ctx_create: {api.FormatError(result)} ({result})";
+                    return false;
+                }
+
+                activeDeviceContext = candidate._deviceContext;
             }
 
             candidate._transferFrame = api.AvFrameAlloc();
@@ -140,7 +179,7 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
                 return false;
             }
 
-            var codecDeviceReference = hardwareApi.AvBufferReference(candidate._deviceContext);
+            var codecDeviceReference = hardwareApi.AvBufferReference(activeDeviceContext);
             if (codecDeviceReference == IntPtr.Zero)
             {
                 error = "av_buffer_ref: out of memory";
@@ -218,10 +257,17 @@ internal sealed class FFmpegHardwareDecoderContext : IHardwareDecoderContext
         return result;
     }
 
+    public void ReportDeviceFailure() => _sharedDeviceLease?.ReportFailure();
+
     public void Dispose()
     {
         if (_codecContext != IntPtr.Zero) Formats.TryRemove(_codecContext, out _);
         if (_transferFrame != IntPtr.Zero) _api.AvFrameFree(ref _transferFrame);
+        if (_sharedDeviceLease is not null)
+        {
+            _sharedDeviceLease.Dispose();
+            _sharedDeviceLease = null;
+        }
         if (_deviceContext != IntPtr.Zero) _hardwareApi.AvBufferUnreference(ref _deviceContext);
     }
 

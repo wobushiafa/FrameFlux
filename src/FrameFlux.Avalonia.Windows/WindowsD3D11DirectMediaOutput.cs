@@ -7,14 +7,35 @@ using FrameFlux.Presentation;
 
 namespace FrameFlux.Avalonia;
 
+internal readonly record struct WindowsD3D11CompositionConfig(
+    MediaCompositionScalingMode ScalingMode,
+    int? MaximumWidth,
+    int? MaximumHeight,
+    bool ShareStagingTexture,
+    double RenderScaling)
+{
+    internal static WindowsD3D11CompositionConfig Default { get; } = new(
+        MediaCompositionScalingMode.SourceResolution,
+        null,
+        null,
+        ShareStagingTexture: true,
+        RenderScaling: 1d);
+}
+
 // Keep ordinary Avalonia composition and fall back to snapshots if EGL interop fails.
-internal sealed class WindowsD3D11DirectMediaOutput : Grid, IAvaloniaPlatformMediaOutput
+internal sealed class WindowsD3D11DirectMediaOutput :
+    Grid,
+    IAvaloniaPlatformMediaOutput,
+    IConfigurableMediaVideoOutput
 {
     private readonly CompositorMediaFrameQueue _frames = new(TimeSpan.FromMilliseconds(50));
     private readonly object _submissionGate = new();
     private int _releaseDepth;
     private readonly Action _invalidate;
     private readonly Control _surface = new() { IsHitTestVisible = false };
+    private TopLevel? _topLevel;
+    private double _renderScaling = 1d;
+    private MediaVideoOptions _videoOptions = new();
     private WindowsD3D11DirectVisualHandler? _handler;
     private CompositionCustomVisual? _visual;
     private Compositor? _compositor;
@@ -58,6 +79,63 @@ internal sealed class WindowsD3D11DirectMediaOutput : Grid, IAvaloniaPlatformMed
     public bool Supports(MediaFrameStorageKind storageKind, MediaPixelFormat pixelFormat) =>
         storageKind == MediaFrameStorageKind.D3D11Texture;
 
+    public void ConfigureVideoOptions(MediaVideoOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _videoOptions = options;
+        _fallback?.ConfigureVideoOptions(options);
+        _visual?.SendHandlerMessage(BuildCompositionConfig());
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        DetachTopLevel();
+        _topLevel = TopLevel.GetTopLevel(this);
+        if (_topLevel is not null)
+        {
+            _renderScaling = _topLevel.RenderScaling;
+            _topLevel.ScalingChanged += OnTopLevelScalingChanged;
+        }
+        else
+        {
+            _renderScaling = 1d;
+        }
+
+        _visual?.SendHandlerMessage(BuildCompositionConfig());
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        DetachTopLevel();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void DetachTopLevel()
+    {
+        if (_topLevel is not null)
+        {
+            _topLevel.ScalingChanged -= OnTopLevelScalingChanged;
+            _topLevel = null;
+        }
+    }
+
+    private void OnTopLevelScalingChanged(object? sender, EventArgs e)
+    {
+        if (_topLevel is not null)
+        {
+            _renderScaling = _topLevel.RenderScaling;
+            _visual?.SendHandlerMessage(BuildCompositionConfig());
+        }
+    }
+
+    private WindowsD3D11CompositionConfig BuildCompositionConfig() => new(
+        _videoOptions.ResolveCompositionScalingMode(),
+        _videoOptions.MaximumWidth,
+        _videoOptions.MaximumHeight,
+        ShareStagingTexture: _videoOptions.HardwareMemoryProfile != MediaHardwareMemoryProfile.HighQuality,
+        RenderScaling: double.IsFinite(_renderScaling) && _renderScaling > 0d ? _renderScaling : 1d);
+
     public bool TryPresent(IMediaFrameLease frame)
     {
         if (!frame.TryGetD3D11Texture(out _))
@@ -96,7 +174,8 @@ internal sealed class WindowsD3D11DirectMediaOutput : Grid, IAvaloniaPlatformMed
                             FramePresented?.Invoke(this, EventArgs.Empty);
                     }),
                     error => Dispatcher.UIThread.Post(() => UseSnapshotFallback(error)),
-                    queuedFor => FrameRenderedForDiagnostics?.Invoke(queuedFor));
+                    queuedFor => FrameRenderedForDiagnostics?.Invoke(queuedFor),
+                    BuildCompositionConfig());
                 _visual = _compositor.CreateCustomVisual(_handler);
                 _visual.Size = new Vector(Bounds.Width, Bounds.Height);
                 ElementComposition.SetElementChildVisual(_surface, _visual);
@@ -125,6 +204,7 @@ internal sealed class WindowsD3D11DirectMediaOutput : Grid, IAvaloniaPlatformMed
             return;
         System.Diagnostics.Trace.TraceWarning("Direct GPU drawing unavailable; using GPU snapshots: {0}", error);
         var fallback = new WindowsD3D11CompositionMediaOutput { Stretch = _stretch };
+        fallback.ConfigureVideoOptions(_videoOptions);
         fallback.FramePresented += (_, _) => FramePresented?.Invoke(this, EventArgs.Empty);
         fallback.PresentationFailed += (_, failure) => PresentationFailed?.Invoke(this, failure);
         Children.Add(fallback);

@@ -32,6 +32,8 @@ internal static class FfmpegPlaybackPolicy
             AudioOutputFactory = options.AudioOutputFactory,
             VideoDecodingMode = FfmpegVideoDecodingMode.SoftwareOnly,
             FrameDeliveryMode = options.FrameDeliveryMode,
+            ShareHardwareDevice = options.ShareHardwareDevice,
+            ExtraHardwareFrames = options.ExtraHardwareFrames,
             Transport = options.Transport,
             OpenTimeoutMilliseconds = options.OpenTimeoutMilliseconds,
             EndpointProbeTimeoutMilliseconds = options.EndpointProbeTimeoutMilliseconds,

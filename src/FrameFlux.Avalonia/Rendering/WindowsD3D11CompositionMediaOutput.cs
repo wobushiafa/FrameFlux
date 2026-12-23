@@ -12,16 +12,23 @@ namespace FrameFlux.Avalonia;
 
 internal sealed class WindowsD3D11CompositionMediaOutput :
     Control,
-    IAvaloniaPlatformMediaOutput
+    IAvaloniaPlatformMediaOutput,
+    IConfigurableMediaVideoOutput
 {
     private const ulong ProducerKey = 0;
     private const ulong ConsumerKey = 1;
 
     private readonly LatestMediaFrameSlot _frameSlot = new();
     private readonly WindowsD3D11CompositionTexture _texture = new();
+    private readonly MediaCompositionOutputSizePolicy _sizePolicy = new();
     private readonly SemaphoreSlim _presentationGate = new(1, 1);
     private readonly MediaPresentationFailureTracker _failureTracker = new();
     private readonly Action _presentPendingFrame;
+    private TopLevel? _topLevel;
+    private double _renderScaling = 1d;
+    private MediaCompositionScalingMode _scalingMode = MediaCompositionScalingMode.SourceResolution;
+    private int? _maximumWidth;
+    private int? _maximumHeight;
     private ICompositionGpuInterop? _gpuInterop;
     private ICompositionImportedGpuImage? _importedImage;
     private CompositionDrawingSurface? _drawingSurface;
@@ -66,6 +73,55 @@ internal sealed class WindowsD3D11CompositionMediaOutput :
     public bool Supports(MediaFrameStorageKind storageKind, MediaPixelFormat pixelFormat) =>
         storageKind == MediaFrameStorageKind.D3D11Texture;
 
+    public void ConfigureVideoOptions(MediaVideoOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _scalingMode = options.ResolveCompositionScalingMode();
+        _maximumWidth = options.MaximumWidth;
+        _maximumHeight = options.MaximumHeight;
+        _texture.ShareStagingTexture =
+            options.HardwareMemoryProfile != MediaHardwareMemoryProfile.HighQuality;
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        DetachTopLevel();
+        _topLevel = TopLevel.GetTopLevel(this);
+        if (_topLevel is not null)
+        {
+            _renderScaling = _topLevel.RenderScaling;
+            _topLevel.ScalingChanged += OnTopLevelScalingChanged;
+        }
+        else
+        {
+            _renderScaling = 1d;
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        DetachTopLevel();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void DetachTopLevel()
+    {
+        if (_topLevel is not null)
+        {
+            _topLevel.ScalingChanged -= OnTopLevelScalingChanged;
+            _topLevel = null;
+        }
+    }
+
+    private void OnTopLevelScalingChanged(object? sender, EventArgs e)
+    {
+        if (_topLevel is not null)
+        {
+            _renderScaling = _topLevel.RenderScaling;
+        }
+    }
+
     public bool TryPresent(IMediaFrameLease frame)
     {
         if (_disposed || _failureTracker.IsExhausted ||
@@ -91,6 +147,7 @@ internal sealed class WindowsD3D11CompositionMediaOutput :
     {
         _failureTracker.Reset();
         _frameSlot.ReleasePendingFrame();
+        _sizePolicy.Reset();
 
         _surfaceIsVisible = false;
         _gpuPresentationNotified = false;
@@ -118,6 +175,7 @@ internal sealed class WindowsD3D11CompositionMediaOutput :
             _gpuInterop = null;
             _sourceWidth = 0;
             _sourceHeight = 0;
+            _sizePolicy.Reset();
             _texture.Reset();
         }
         finally
@@ -194,11 +252,23 @@ internal sealed class WindowsD3D11CompositionMediaOutput :
             }
 
             await EnsureCompositionAsync();
+            var scaling = double.IsFinite(_renderScaling) && _renderScaling > 0d ? _renderScaling : 1d;
+            var viewportWidth = Bounds.Width > 0d ? (int)Math.Ceiling(Bounds.Width * scaling) : 0;
+            var viewportHeight = Bounds.Height > 0d ? (int)Math.Ceiling(Bounds.Height * scaling) : 0;
+            var (outputWidth, outputHeight) = _sizePolicy.Resolve(
+                frame.Width,
+                frame.Height,
+                viewportWidth,
+                viewportHeight,
+                ToCompositionStretchKind(_stretch),
+                _scalingMode,
+                _maximumWidth,
+                _maximumHeight);
             if (_texture.RequiresReset(
                     frame.Width,
                     frame.Height,
-                    frame.Width,
-                    frame.Height,
+                    outputWidth,
+                    outputHeight,
                     texture))
             {
                 await ReleaseImportedImageAsync();
@@ -208,8 +278,8 @@ internal sealed class WindowsD3D11CompositionMediaOutput :
             if (!_texture.TryPresent(
                     frame.Width,
                     frame.Height,
-                    frame.Width,
-                    frame.Height,
+                    outputWidth,
+                    outputHeight,
                     texture,
                     out var compositionFrame))
             {
@@ -365,5 +435,13 @@ internal sealed class WindowsD3D11CompositionMediaOutput :
             (target.Height - height) / 2d,
             0d);
     }
+
+    private static CompositionStretchKind ToCompositionStretchKind(Stretch stretch) => stretch switch
+    {
+        Stretch.None => CompositionStretchKind.None,
+        Stretch.Fill => CompositionStretchKind.Fill,
+        Stretch.UniformToFill => CompositionStretchKind.UniformToFill,
+        _ => CompositionStretchKind.Uniform
+    };
 }
 #endif

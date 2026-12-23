@@ -14,6 +14,7 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
     private const int ErrorEof = -541478725;
     private const int ErrorExit = -1414092869;
     private const int ErrorNoMemory = -12;
+    private const int ErrorInvalidData = -1094995529;
     private const int HardwareExportRetryFrameInterval = 30;
     private static readonly InterruptCallbackDelegate InterruptCallback = HandleInterrupt;
 
@@ -529,6 +530,7 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             var transferResult = _hardwareDecoder!.Transfer(frame.Pointer, out sourceFrame);
             if (transferResult < 0)
             {
+                _hardwareDecoder.ReportDeviceFailure();
                 return transferResult;
             }
         }
@@ -773,7 +775,14 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
         var result = _api.AvCodecReceiveFrame(_codecContext, _decodeFrame);
         if (result == ErrorAgain) return NativeReadResult.Again;
         if (result == ErrorEof) return NativeReadResult.End;
-        if (result < 0) return FailRead(result, "avcodec_receive_frame");
+        if (result < 0)
+        {
+            if (_hardwareDecoder is { IsSharedDevice: true } && result != ErrorInvalidData)
+            {
+                _hardwareDecoder.ReportDeviceFailure();
+            }
+            return FailRead(result, "avcodec_receive_frame");
+        }
 
         var source = _decodeFrame;
         var isHardwareFrame =
@@ -802,6 +811,7 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
                 result = _hardwareDecoder.Transfer(_decodeFrame, out source);
                 if (result < 0)
                 {
+                    _hardwareDecoder.ReportDeviceFailure();
                     _api.AvFrameUnref(_decodeFrame);
                     return FailRead(result, "av_hwframe_transfer_data");
                 }
@@ -822,6 +832,7 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             result = _hardwareDecoder!.Transfer(_decodeFrame, out source);
             if (result < 0)
             {
+                _hardwareDecoder.ReportDeviceFailure();
                 _api.AvFrameUnref(_decodeFrame);
                 return FailRead(result, "av_hwframe_transfer_data");
             }
@@ -859,50 +870,82 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
         }
 
         var backendName = HardwareDecoderContextFactory.PlatformBackendName;
-        if (!HardwareDecoderContextFactory.TryCreate(
-                _api,
-                decoder,
-                _codecContext,
-                out _hardwareDecoder,
-                out var hardwareError))
+        var shareHardwareDevice = options.ShareHardwareDevice != 0;
+        var extraHardwareFrames = Math.Clamp(options.ExtraHardwareFrames, 0, 32);
+        var maxHardwareAttempts = shareHardwareDevice ? 2 : 1;
+
+        for (var attempt = 0; attempt < maxHardwareAttempts; attempt++)
         {
-            if (options.FallbackToSoftware == 0)
+            if (!HardwareDecoderContextFactory.TryCreate(
+                    _api,
+                    decoder,
+                    _codecContext,
+                    out _hardwareDecoder,
+                    out var hardwareError,
+                    shareHardwareDevice))
             {
-                Error = $"{backendName} initialization failed: {hardwareError}.";
-                return -1;
+                if (options.FallbackToSoftware == 0)
+                {
+                    Error = $"{backendName} initialization failed: {hardwareError}.";
+                    return -1;
+                }
+
+                VideoDecoderDiagnostics =
+                    $"{backendName} unavailable: {hardwareError}; software fallback";
+                result = OpenSoftwareVideoCodec(decoder, options.LowLatency != 0);
+                return result < 0 ? Fail(result, "avcodec_open2") : 0;
             }
 
-            VideoDecoderDiagnostics =
-                $"{backendName} unavailable: {hardwareError}; software fallback";
-            result = OpenSoftwareVideoCodec(decoder, options.LowLatency != 0);
-            return result < 0 ? Fail(result, "avcodec_open2") : 0;
-        }
+            var codecOptions = IntPtr.Zero;
+            try
+            {
+                if (_preserveHardwareFrames &&
+                    _hardwareDecoder!.SupportsDirectFrameOutput &&
+                    extraHardwareFrames > 0)
+                {
+                    SetDictionary(
+                        ref codecOptions,
+                        "extra_hw_frames",
+                        extraHardwareFrames.ToString(CultureInfo.InvariantCulture));
+                }
+                unsafe
+                {
+                    var dict = codecOptions;
+                    result = _api.AvCodecOpen2(_codecContext, decoder, dict != IntPtr.Zero ? (IntPtr)(&dict) : IntPtr.Zero);
+                    codecOptions = dict;
+                }
+            }
+            finally
+            {
+                _api.AvDictFree(ref codecOptions);
+            }
 
-        var codecOptions = IntPtr.Zero;
-        try
-        {
-            if (_preserveHardwareFrames && _hardwareDecoder!.SupportsDirectFrameOutput)
+            if (result >= 0)
             {
-                SetDictionary(ref codecOptions, "extra_hw_frames", "8");
+                VideoDecoderDiagnostics =
+                    _preserveHardwareFrames && _hardwareDecoder!.SupportsDirectFrameOutput
+                        ? $"{_hardwareDecoder.BackendName} active (zero-copy texture output)"
+                        : $"{_hardwareDecoder!.BackendName} active (hardware frames transferred to system memory)";
+                return 0;
             }
-            unsafe
+
+            if (_hardwareDecoder!.IsSharedDevice)
             {
-                var dict = codecOptions;
-                result = _api.AvCodecOpen2(_codecContext, decoder, dict != IntPtr.Zero ? (IntPtr)(&dict) : IntPtr.Zero);
-                codecOptions = dict;
+                // Evict a potentially lost/stale shared device and retry once on a fresh device.
+                _hardwareDecoder.ReportDeviceFailure();
+                if (attempt + 1 < maxHardwareAttempts)
+                {
+                    _api.AvFrameFree(ref _decodeFrame);
+                    _api.AvCodecFreeContext(ref _codecContext);
+                    _hardwareDecoder.Dispose();
+                    _hardwareDecoder = null;
+                    result = AllocateVideoDecoder(decoder);
+                    if (result < 0) return result;
+                    continue;
+                }
             }
-        }
-        finally
-        {
-            _api.AvDictFree(ref codecOptions);
-        }
-        if (result >= 0)
-        {
-            VideoDecoderDiagnostics =
-                _preserveHardwareFrames && _hardwareDecoder!.SupportsDirectFrameOutput
-                    ? $"{_hardwareDecoder.BackendName} active (zero-copy texture output)"
-                    : $"{_hardwareDecoder!.BackendName} active (hardware frames transferred to system memory)";
-            return 0;
+
+            break;
         }
 
         var openError = _api.FormatError(result);

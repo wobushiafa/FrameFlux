@@ -758,6 +758,10 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             VideoDecodingMode = FfmpegPlaybackConfiguration.ResolveVideoDecodingMode(
                 Options.Video.DecodingPolicy),
             FrameDeliveryMode = ResolveSessionFrameDeliveryMode(),
+            ShareHardwareDevice =
+                Options.Video.ResolveHardwareDeviceSharing() != MediaHardwareDeviceSharing.Dedicated,
+            ExtraHardwareFrames = Options.Video.ResolveExtraHardwareFrames(
+                _isSharedPhysicalSession ? MediaSessionSharingMode.Shared : Options.SessionSharing),
             OpenTimeoutMilliseconds = ToMilliseconds(Options.Network.OpenTimeout),
             EndpointProbeTimeoutMilliseconds = ToMilliseconds(Options.Network.EndpointProbeTimeout),
             ReadTimeoutMilliseconds = ToMilliseconds(Options.Network.ReadTimeout),

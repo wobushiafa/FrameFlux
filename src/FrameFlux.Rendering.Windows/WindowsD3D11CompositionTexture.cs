@@ -23,6 +23,7 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
 {
     private const int WaitTimeout = 0x00000102;
     private readonly WindowsD3D11CompositionSynchronization _synchronization;
+    private bool _shareStagingTexture;
     private readonly Dictionary<int, ID3D11VideoProcessorInputView> _inputViews = [];
     private readonly VideoProcessorStream[] _streams = new VideoProcessorStream[1];
     private ID3D11Device? _device;
@@ -34,6 +35,7 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
     private ID3D11VideoProcessor? _processor;
     private ID3D11Texture2D? _sourceTexture;
     private Texture2DDescription _sourceDescription;
+    private WindowsD3D11SharedStagingTexturePool.Lease? _sharedVideoOutputLease;
     private ID3D11Texture2D? _videoOutputTexture;
     private ID3D11Texture2D? _outputTexture;
     private ID3D11VideoProcessorOutputView? _outputView;
@@ -51,10 +53,20 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
 
     internal WindowsD3D11CompositionTexture(
         WindowsD3D11CompositionSynchronization synchronization =
-            WindowsD3D11CompositionSynchronization.KeyedMutex)
+            WindowsD3D11CompositionSynchronization.KeyedMutex,
+        bool shareStagingTexture = true)
     {
         _synchronization = synchronization;
+        _shareStagingTexture = shareStagingTexture;
     }
+
+    internal bool ShareStagingTexture
+    {
+        get => _shareStagingTexture;
+        set => _shareStagingTexture = value;
+    }
+
+    internal IntPtr VideoOutputTexturePointer => _videoOutputTexture?.NativePointer ?? IntPtr.Zero;
 
     internal bool RequiresReset(
         int sourceWidth,
@@ -427,9 +439,15 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
     {
         if (_outputView is not null &&
             _processor is not null &&
-            _enumerator is not null)
+            _enumerator is not null &&
+            (_sharedVideoOutputLease is not null) == _shareStagingTexture)
         {
             return;
+        }
+
+        if (_outputView is not null || _processor is not null || _enumerator is not null)
+        {
+            DisposeVideoProcessorResources();
         }
 
         var videoDevice = _videoDevice ??
@@ -472,20 +490,33 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
         // CopySubresourceRegion into the shared texture so multi-engine GPU drivers
         // (e.g. Intel Video Engine -> 3D Engine) complete the intra-device barrier
         // before KeyedMutex or shared-handle handoff to another D3D11/ANGLE/D3D9 device.
-        var privateDescription = new Texture2DDescription
+        // When sharing staging textures across streams on the same D3D11 device, reuse a
+        // ref-counted per-(device, width, height) scratch texture instead of allocating one per stream.
+        if (_shareStagingTexture)
         {
-            Width = (uint)outputWidth,
-            Height = (uint)outputHeight,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = Format.B8G8R8A8_UNorm,
-            SampleDescription = new SampleDescription(1, 0),
-            Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
-            CPUAccessFlags = CpuAccessFlags.None,
-            MiscFlags = ResourceOptionFlags.None
-        };
-        _videoOutputTexture = _device!.CreateTexture2D(privateDescription);
+            _sharedVideoOutputLease = WindowsD3D11SharedStagingTexturePool.Shared.Acquire(
+                _device!,
+                outputWidth,
+                outputHeight);
+            _videoOutputTexture = _sharedVideoOutputLease.Texture;
+        }
+        else
+        {
+            var privateDescription = new Texture2DDescription
+            {
+                Width = (uint)outputWidth,
+                Height = (uint)outputHeight,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+                CPUAccessFlags = CpuAccessFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            };
+            _videoOutputTexture = _device!.CreateTexture2D(privateDescription);
+        }
         var targetTexture = _videoOutputTexture;
 
         var outputDescription = new VideoProcessorOutputViewDescription
@@ -538,24 +569,38 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
         }
     }
 
-    private void DisposePresentationResources()
+    private void DisposeVideoProcessorResources()
     {
         DisposeInputViews();
+        _outputView?.Dispose();
+        _outputView = null;
+        if (_sharedVideoOutputLease is not null)
+        {
+            _videoOutputTexture = null;
+            _sharedVideoOutputLease.Dispose();
+            _sharedVideoOutputLease = null;
+        }
+        else
+        {
+            _videoOutputTexture?.Dispose();
+            _videoOutputTexture = null;
+        }
+        _processor?.Dispose();
+        _processor = null;
+        _enumerator?.Dispose();
+        _enumerator = null;
+    }
+
+    private void DisposePresentationResources()
+    {
+        DisposeVideoProcessorResources();
         _completionQuery?.Dispose();
         _completionQuery = null;
         _acquireSync = null;
         _keyedMutex?.Dispose();
         _keyedMutex = null;
-        _outputView?.Dispose();
-        _outputView = null;
-        _videoOutputTexture?.Dispose();
-        _videoOutputTexture = null;
         _outputTexture?.Dispose();
         _outputTexture = null;
-        _processor?.Dispose();
-        _processor = null;
-        _enumerator?.Dispose();
-        _enumerator = null;
         _sharedHandle = IntPtr.Zero;
     }
 
