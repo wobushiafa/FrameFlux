@@ -2,6 +2,15 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [0.3.3] - 2026-12-23（配套原生包 `ffmpeg-v9.0.1`）
+
+### 修复
+
+- **Android 全链路 HTTPS / HLS / RTSPS 支持（`FrameFlux.FFmpeg` + `FrameFlux.FFmpeg.NativeAssets.Android`）**：
+  - 使用 Android NDK `27.3.13750724`（API 24）重编全部 4 个 Android ABI（`arm64-v8a`、`x86_64`、`armeabi-v7a` NEON、`x86`）的 FFmpeg 9.0.1 原生库，启用静态链接 **OpenSSL 3.5.7**（Apache 2.0，无 GPL/nonfree，仍保持每 ABI 仅 6 个 `.so` 且无 `libc++_shared.so` 依赖）与 Android 系统 **`libz.so`**（`--enable-zlib`），完整启用 `https`、`tls`、`dtls`、`rtmps`、`rtmpts` 与 `gophers` 协议，并保持 64 位 16 KB ELF LOAD 页对齐。
+  - 在 `FrameFlux.FFmpeg` 中新增内部 `AndroidTlsTrustStore`：在 Android 上通过 `KeyStore.GetInstance("AndroidCAStore")`（兜底扫描 `/apex/com.android.conscrypt/cacerts` 与 `/system/etc/security/cacerts`）将系统/APEX/用户受信任 CA 去重导出为缓存 PEM 文件，同时通过 `Android.Systems.Os.Setenv("SSL_CERT_FILE", ..., true)` 写入 Bionic `libc` 原生环境变量并为顶层 `https`/`rtsps`/`HttpsTunnel` 传入 `ca_file`，解决 FFmpeg 9.0.1 默认 `tls_verify=1` 下 Android 证书校验与 HLS 多级嵌套 HTTPS 子清单/分片访问失败问题。
+  - 修复 `native/licenses/FFMPEG-KIT-NEXT-LOCAL.patch` 在 Linux 大小写敏感文件系统下 `openssl.sh` 检测 `configure` 失败的问题，补充 OpenSSL 3.5.7 源码归档与许可证，并在 `eng/verify-packages.py` 中新增原生 `libavformat` TLS 后端回归校验。
+
 ## [0.3.2] - 2026-12-23
 
 ### 优化与新增
