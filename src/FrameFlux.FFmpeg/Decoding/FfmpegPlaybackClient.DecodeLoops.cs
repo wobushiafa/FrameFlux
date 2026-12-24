@@ -54,13 +54,18 @@ internal sealed partial class FfmpegPlaybackClient
             if (hasFrame && frame is not null)
             {
                 RegisterReconnectSuccess();
-                if (_isHttpMedia)
+                var currentStreamInfo = platformDecoder.MediaStreamInfo;
+                if (currentStreamInfo.VideoWidth <= 0 && frame.Width > 0 && frame.Height > 0)
                 {
-                    Volatile.Write(ref _isBuffering, 0);
-                    if (_connectionState == PlaybackConnectionState.Buffering)
+                    currentStreamInfo = currentStreamInfo with
                     {
-                        RaiseConnectionStateChanged(PlaybackConnectionState.Connected);
-                    }
+                        VideoWidth = frame.Width,
+                        VideoHeight = frame.Height
+                    };
+                }
+                if (!Equals(Volatile.Read(ref _streamInfo), currentStreamInfo))
+                {
+                    Volatile.Write(ref _streamInfo, currentStreamInfo);
                 }
                 if (!_isLive && frame.PresentationSeconds is { } presentationSeconds)
                 {
@@ -79,12 +84,14 @@ internal sealed partial class FfmpegPlaybackClient
                             frameInterval,
                             ref lastFrameAt))
                     {
+                        MarkInitialFrameDecoded();
                         continue;
                     }
 
                     var dispatchStart = Stopwatch.GetTimestamp();
                     frame.Present();
                     var dispatchTicks = Stopwatch.GetTimestamp() - dispatchStart;
+                    MarkInitialFrameDecoded();
                     performanceTracker.Record(
                         platformDecoder.LastReadTicks,
                         platformDecoder.LastCodecTicks,
@@ -234,6 +241,7 @@ internal sealed partial class FfmpegPlaybackClient
                             frameInterval,
                             ref lastFrameAt))
                     {
+                        MarkInitialFrameDecoded();
                         continue;
                     }
 
@@ -244,6 +252,7 @@ internal sealed partial class FfmpegPlaybackClient
                         OnFrameReceived,
                         OnFrameLeaseReceived,
                         OnSnapshotFrameLeaseReceived);
+                    MarkInitialFrameDecoded();
                     performanceTracker.Record(
                         decoder.LastReadTicks,
                         decoder.LastCodecTicks,

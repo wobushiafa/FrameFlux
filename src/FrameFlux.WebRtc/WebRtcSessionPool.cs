@@ -152,6 +152,8 @@ internal sealed class SharedWebRtcSession : IAsyncDisposable
         _physicalPlayer.AudioSamplesReceived += OnPhysicalAudioSamples;
     }
 
+    internal MediaPlaybackState State => _physicalPlayer.State;
+
     internal MediaDiagnostics Diagnostics => _physicalPlayer.Diagnostics;
 
     internal MediaStreamInfo StreamInfo => _physicalPlayer.StreamInfo;
@@ -316,7 +318,7 @@ internal sealed class SharedWebRtcSession : IAsyncDisposable
 
     private void OnPhysicalStateChanged(object? sender, MediaPlaybackStateChangedEventArgs args)
     {
-        if (args.NewState is MediaPlaybackState.Reconnecting or MediaPlaybackState.Faulted or MediaPlaybackState.Playing)
+        if (args.NewState is MediaPlaybackState.Buffering or MediaPlaybackState.Reconnecting or MediaPlaybackState.Faulted or MediaPlaybackState.Playing)
         {
             var consumers = _consumersSnapshot;
             for (var i = 0; i < consumers.Length; i++)

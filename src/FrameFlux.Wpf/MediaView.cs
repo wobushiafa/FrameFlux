@@ -113,6 +113,13 @@ public sealed class MediaView : Grid, IAsyncDisposable
             typeof(MediaView),
             new FrameworkPropertyMetadata(MediaPresentationPolicy.DefaultDiagnostics));
 
+    private static readonly DependencyPropertyKey HasPresentedFramePropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(HasPresentedFrame),
+            typeof(bool),
+            typeof(MediaView),
+            new FrameworkPropertyMetadata(false));
+
     public static readonly DependencyProperty SourceProperty =
         DependencyProperty.Register(
             nameof(Source),
@@ -269,6 +276,9 @@ public sealed class MediaView : Grid, IAsyncDisposable
     public static readonly DependencyProperty PresentationDiagnosticsProperty =
         PresentationDiagnosticsPropertyKey.DependencyProperty;
 
+    public static readonly DependencyProperty HasPresentedFrameProperty =
+        HasPresentedFramePropertyKey.DependencyProperty;
+
     private readonly MediaPlaybackController _playback = new();
     private readonly Grid _videoSurfaceHost = new();
     private readonly Action _refreshSnapshotAction;
@@ -298,7 +308,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
             mode => SetValue(EffectivePresentationModePropertyKey, mode),
             diagnostics => SetValue(PresentationDiagnosticsPropertyKey, diagnostics),
             OnPresentationFailed,
-            RefreshPlaybackSnapshot,
+            OnFramePresented,
             OnNativeOverlayUnavailable);
         _presentation.SetStretch(Stretch);
         _hasOverlayChildren = _presentation.HasOverlayChildren();
@@ -433,7 +443,11 @@ public sealed class MediaView : Grid, IAsyncDisposable
 
     public string PresentationDiagnostics => (string)GetValue(PresentationDiagnosticsProperty);
 
+    public bool HasPresentedFrame => (bool)GetValue(HasPresentedFrameProperty);
+
     public event EventHandler<MediaPlaybackStateChangedEventArgs>? PlaybackStateChanged;
+
+    public event EventHandler? FirstFramePresented;
 
     public event EventHandler? PlaybackCompleted;
 
@@ -726,6 +740,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
             return;
         }
 
+        SetValue(HasPresentedFramePropertyKey, false);
         _presentation.Reset();
         ApplyVideoTransform(allowRestartForNativeSurface: false);
         var options = OpenOptions;
@@ -751,6 +766,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
         await _playback.StopAsync(cancellationToken);
         _presentation.Reset();
         _presentation.ClearSoftwareFallback();
+        SetValue(HasPresentedFramePropertyKey, false);
         RefreshPlaybackSnapshot();
     }
 
@@ -873,6 +889,34 @@ public sealed class MediaView : Grid, IAsyncDisposable
                     MediaViewRefreshScheduler.Unregister(Dispatcher, _refreshSnapshotAction);
                 }
             }));
+
+    private void OnFramePresented()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(
+                DispatcherPriority.Render,
+                new Action(OnFramePresented));
+            return;
+        }
+
+        if (_disposed || !_playback.HasPlayer)
+        {
+            return;
+        }
+
+        RefreshPlaybackSnapshot();
+        if (!HasPresentedFrame)
+        {
+            SetValue(HasPresentedFramePropertyKey, true);
+            FirstFramePresented?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     private void RefreshPlaybackSnapshot()
     {
@@ -1013,6 +1057,7 @@ public sealed class MediaView : Grid, IAsyncDisposable
         {
             await _playback.StopAsync();
             _presentation.Reset();
+            SetValue(HasPresentedFramePropertyKey, false);
             if (_isLoaded && Source is not null && PlayerFactory is not null)
             {
                 await StartCoreAsync(CancellationToken.None);

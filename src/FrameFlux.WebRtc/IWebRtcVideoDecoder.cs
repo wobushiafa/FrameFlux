@@ -38,6 +38,13 @@ public interface IWebRtcVideoDecoder : IDisposable
         out WebRtcMediaFrameLease? decodedFrame);
 }
 
+internal interface IWebRtcDirectSurfaceVideoDecoder
+{
+    event Action<int, int>? SurfaceVideoSizeChanged;
+
+    event Action<int, int, VideoCodecsEnum?>? SurfaceFrameRendered;
+}
+
 /// <summary>
 /// Fallback decoder used when no native video decoder is available.
 /// It does not advertise codecs it cannot actually decode.
@@ -65,5 +72,4 @@ public sealed class DefaultWebRtcVideoDecoder : IWebRtcVideoDecoder
     public void Dispose()
     {
     }
-
 }

@@ -78,6 +78,7 @@ internal sealed class NativeFfmpegPacketReader : IDisposable
         }
 
         _streamInfo = streamInfo;
+        MediaStreamInfo = FrameFluxFFmpegNative.GetMediaStreamInfo(session);
 
         Width = streamInfo.Width;
         Height = streamInfo.Height;
@@ -100,6 +101,8 @@ internal sealed class NativeFfmpegPacketReader : IDisposable
     internal int Width { get; }
 
     internal int Height { get; }
+
+    internal MediaStreamInfo MediaStreamInfo { get; }
 
     internal NativeVideoCodec Codec { get; }
 

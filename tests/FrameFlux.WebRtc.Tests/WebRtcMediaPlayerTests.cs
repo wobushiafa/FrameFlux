@@ -127,9 +127,10 @@ public sealed class WebRtcMediaPlayerTests
         Assert.True(openDuration < 3000, $"OpenAsync should complete rapidly, took {openDuration}ms");
 
         await player.PlayAsync();
-        Assert.Equal(MediaPlaybackState.Playing, player.State);
+        Assert.True(player.State is MediaPlaybackState.Buffering or MediaPlaybackState.Playing);
 
         await Task.Delay(5000);
+        Assert.Equal(MediaPlaybackState.Playing, player.State);
 
         await player.StopAsync();
         Assert.Equal(MediaPlaybackState.Stopped, player.State);
@@ -467,7 +468,7 @@ public sealed class WebRtcMediaPlayerTests
         Assert.Equal(MediaPlaybackState.Ready, player.State);
 
         await player.PlayAsync();
-        Assert.Equal(MediaPlaybackState.Playing, player.State);
+        Assert.True(player.State is MediaPlaybackState.Buffering or MediaPlaybackState.Playing);
 
         player.RequestKeyFrame();
         await Task.Delay(1000);
@@ -703,7 +704,7 @@ public sealed class WebRtcMediaPlayerTests
         Assert.Equal(MediaPlaybackState.Ready, player.State);
 
         await player.PlayAsync();
-        Assert.Equal(MediaPlaybackState.Playing, player.State);
+        Assert.Equal(MediaPlaybackState.Buffering, player.State);
 
         // Manually feed a BGRA frame
         var width = 64;
@@ -716,6 +717,7 @@ public sealed class WebRtcMediaPlayerTests
 
         player.DeliverFrame(lease);
 
+        Assert.Equal(MediaPlaybackState.Playing, player.State);
         Assert.Equal(1, mockOutput.PresentedFrameCount);
         Assert.NotNull(receivedFrame);
         Assert.Equal(MediaPixelFormat.Bgra32, receivedFrame.PixelFormat);

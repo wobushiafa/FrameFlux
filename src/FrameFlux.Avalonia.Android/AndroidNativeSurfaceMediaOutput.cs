@@ -34,6 +34,7 @@ internal sealed class AndroidNativeSurfaceMediaOutput :
     private Stretch _stretch = Stretch.Uniform;
     private int _sourceWidth;
     private int _sourceHeight;
+    private int _presentationNotified;
 
     internal AndroidNativeSurfaceMediaOutput()
     {
@@ -131,10 +132,40 @@ internal sealed class AndroidNativeSurfaceMediaOutput :
         ScheduleLayoutUpdate();
     }
 
-    public void Clear() => _failureTracker.Reset();
+    public void NotifyFrameRendered()
+    {
+        if (_lifecycle.IsDisposed || Interlocked.Exchange(ref _presentationNotified, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Dispatcher.UIThread.Post(
+                () =>
+                {
+                    if (!_lifecycle.IsDisposed)
+                    {
+                        FramePresented?.Invoke(this, EventArgs.Empty);
+                    }
+                },
+                DispatcherPriority.Render);
+        }
+        catch
+        {
+            Volatile.Write(ref _presentationNotified, 0);
+        }
+    }
+
+    public void Clear()
+    {
+        Volatile.Write(ref _presentationNotified, 0);
+        _failureTracker.Reset();
+    }
 
     public ValueTask ReleaseResourcesAsync()
     {
+        Volatile.Write(ref _presentationNotified, 0);
         lock (_surfaceSync)
         {
             _lifecycle.MarkReleased();
@@ -274,14 +305,11 @@ internal sealed class AndroidNativeSurfaceMediaOutput :
         }
     }
 
-    private void OnSurfaceChanged(ISurfaceHolder holder)
-    {
-        OnSurfaceCreated(holder);
-        FramePresented?.Invoke(this, EventArgs.Empty);
-    }
+    private void OnSurfaceChanged(ISurfaceHolder holder) => OnSurfaceCreated(holder);
 
     private void OnSurfaceDestroyed()
     {
+        Volatile.Write(ref _presentationNotified, 0);
         var reportFailure = false;
         lock (_surfaceSync)
         {

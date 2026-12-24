@@ -616,6 +616,10 @@ internal sealed class AndroidSharedSurfaceMediaOutput :
             {
                 DestroyEntryEglSurface(entry);
             }
+            else
+            {
+                entry.SurfaceOutput.NotifyFrameRendered();
+            }
         }
         catch
         {

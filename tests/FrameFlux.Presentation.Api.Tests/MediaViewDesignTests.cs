@@ -750,6 +750,248 @@ public sealed class MediaViewDesignTests
         method.Invoke(view, [failure]);
     }
 
+    [Fact]
+    public void Wpf_MediaView_HasPresentedFrame_And_FirstFramePresented_TrackRenderedFrames()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        NativeOverlayAndFallbackTests.RunOnWpfStaThread(() =>
+        {
+            RichStubPlayer? latestPlayer = null;
+            var factory = new TrackingPlayerFactory(() =>
+            {
+                latestPlayer = new RichStubPlayer(
+                    canChangePlaybackRate: false,
+                    duration: null,
+                    position: TimeSpan.Zero,
+                    streamInfo: new MediaStreamInfo(320, 240, 30d, "h264", null, 0, 0));
+                return latestPlayer;
+            });
+
+            var mediaView = new WpfMediaView
+            {
+                AutoPlay = false,
+                PresentationMode = MediaVideoPresentationMode.SoftwareBitmap,
+                PlayerFactory = factory,
+                Source = MediaSource.Parse("rtsp://127.0.0.1/live")
+            };
+
+            var firstFrameCount = 0;
+            var widthAtCallback = 0;
+            var hasPresentedAtCallback = false;
+            mediaView.FirstFramePresented += (_, _) =>
+            {
+                firstFrameCount++;
+                widthAtCallback = mediaView.NaturalVideoWidth;
+                hasPresentedAtCallback = mediaView.HasPresentedFrame;
+            };
+
+            var owner = new WpfWindow
+            {
+                Width = 320,
+                Height = 240,
+                ShowInTaskbar = false,
+                Content = mediaView
+            };
+
+            try
+            {
+                owner.Show();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+
+                mediaView.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+
+                // EffectivePresentationMode is configured at Start, but no frame has been presented yet.
+                Assert.Equal(MediaVideoPresentationMode.SoftwareBitmap, mediaView.EffectivePresentationMode);
+                Assert.False(mediaView.HasPresentedFrame);
+                Assert.Equal(0, firstFrameCount);
+
+                Assert.NotNull(latestPlayer?.VideoOutput);
+                Assert.True(latestPlayer!.VideoOutput!.TryPresent(CreateSolidBgraLease(16, 16)));
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+
+                Assert.True(mediaView.HasPresentedFrame);
+                Assert.Equal(1, firstFrameCount);
+                Assert.True(hasPresentedAtCallback);
+                Assert.Equal(320, widthAtCallback);
+
+                // Subsequent frames must not re-fire FirstFramePresented.
+                Assert.True(latestPlayer.VideoOutput.TryPresent(CreateSolidBgraLease(16, 16)));
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+                Assert.Equal(1, firstFrameCount);
+
+                // StopAsync resets HasPresentedFrame back to false; starting again fires FirstFramePresented again.
+                mediaView.StopAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+                Assert.False(mediaView.HasPresentedFrame);
+
+                mediaView.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+                Assert.False(mediaView.HasPresentedFrame);
+
+                Assert.True(latestPlayer!.VideoOutput!.TryPresent(CreateSolidBgraLease(16, 16)));
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+                Assert.True(mediaView.HasPresentedFrame);
+                Assert.Equal(2, firstFrameCount);
+            }
+            finally
+            {
+                mediaView.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                owner.Close();
+                NativeOverlayAndFallbackTests.PumpWpfDispatcher();
+            }
+        });
+    }
+
+    [Fact]
+    public void Avalonia_MediaView_HasPresentedFrame_And_FirstFramePresented_TrackRenderedFrames()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        NativeOverlayAndFallbackTests.RunOnAvaloniaUiThread(() =>
+        {
+            RichStubPlayer? latestPlayer = null;
+            var factory = new TrackingPlayerFactory(() =>
+            {
+                latestPlayer = new RichStubPlayer(
+                    canChangePlaybackRate: false,
+                    duration: null,
+                    position: TimeSpan.Zero,
+                    streamInfo: new MediaStreamInfo(640, 360, 30d, "h264", null, 0, 0));
+                return latestPlayer;
+            });
+
+            var mediaView = new AvaloniaMediaView
+            {
+                AutoPlay = false,
+                PresentationMode = MediaVideoPresentationMode.SoftwareBitmap,
+                PlayerFactory = factory,
+                Source = MediaSource.Parse("rtsp://127.0.0.1/live")
+            };
+
+            var firstFrameCount = 0;
+            var widthAtCallback = 0;
+            var hasPresentedAtCallback = false;
+            mediaView.FirstFramePresented += (_, _) =>
+            {
+                firstFrameCount++;
+                widthAtCallback = mediaView.NaturalVideoWidth;
+                hasPresentedAtCallback = mediaView.HasPresentedFrame;
+            };
+
+            var owner = new AvaloniaWindow
+            {
+                Width = 320,
+                Height = 240,
+                ShowInTaskbar = false,
+                Content = mediaView
+            };
+
+            try
+            {
+                owner.Show();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+
+                mediaView.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+
+                Assert.Equal(MediaVideoPresentationMode.SoftwareBitmap, mediaView.EffectivePresentationMode);
+                Assert.False(mediaView.HasPresentedFrame);
+                Assert.Equal(0, firstFrameCount);
+
+                Assert.NotNull(latestPlayer?.VideoOutput);
+                Assert.True(latestPlayer!.VideoOutput!.TryPresent(CreateSolidBgraLease(16, 16)));
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+
+                Assert.True(mediaView.HasPresentedFrame);
+                Assert.Equal(1, firstFrameCount);
+                Assert.True(hasPresentedAtCallback);
+                Assert.Equal(640, widthAtCallback);
+
+                Assert.True(latestPlayer.VideoOutput.TryPresent(CreateSolidBgraLease(16, 16)));
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+                Assert.Equal(1, firstFrameCount);
+
+                mediaView.StopAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+                Assert.False(mediaView.HasPresentedFrame);
+
+                mediaView.StartAsync().AsTask().GetAwaiter().GetResult();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+                Assert.False(mediaView.HasPresentedFrame);
+
+                Assert.True(latestPlayer!.VideoOutput!.TryPresent(CreateSolidBgraLease(16, 16)));
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+                Assert.True(mediaView.HasPresentedFrame);
+                Assert.Equal(2, firstFrameCount);
+            }
+            finally
+            {
+                mediaView.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                owner.Close();
+                NativeOverlayAndFallbackTests.PumpAvaloniaDispatcher();
+            }
+        });
+    }
+
+    private static IMediaFrameLease CreateSolidBgraLease(int width, int height) =>
+        new UnmanagedBgraFrameLease(width, height);
+
+    private sealed class UnmanagedBgraFrameLease : IMediaFrameLease
+    {
+        private readonly IntPtr _buffer;
+        private readonly int _size;
+        private readonly int _stride;
+        private int _disposed;
+
+        internal UnmanagedBgraFrameLease(int width, int height)
+        {
+            Width = width;
+            Height = height;
+            _stride = width * 4;
+            _size = _stride * height;
+            _buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(_size);
+        }
+
+        public int Width { get; }
+        public int Height { get; }
+        public MediaFrameStorageKind StorageKind => MediaFrameStorageKind.CpuMemory;
+        public MediaPixelFormat PixelFormat => MediaPixelFormat.Bgra32;
+
+        public bool TryGetCpuBuffer(out MediaCpuFrameBuffer buffer)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                buffer = default;
+                return false;
+            }
+
+            buffer = new MediaCpuFrameBuffer(_buffer, _size, _buffer, IntPtr.Zero, IntPtr.Zero, _stride, 0, 0);
+            return true;
+        }
+
+        public bool TryGetD3D11Texture(out MediaD3D11TextureBuffer texture)
+        {
+            texture = default;
+            return false;
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(_buffer);
+            }
+        }
+    }
+
     private sealed class TrackingPlayerFactory : IMediaPlayerFactory
     {
         private readonly Func<IMediaPlayer>? _create;

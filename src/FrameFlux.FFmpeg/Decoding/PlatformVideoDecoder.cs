@@ -37,6 +37,8 @@ internal interface IPlatformVideoDecoder : IDisposable
 
     string VideoDecoderDiagnostics { get; }
 
+    MediaStreamInfo MediaStreamInfo => MediaStreamInfo.Empty;
+
     long LastReadTicks { get; }
 
     long LastCodecTicks { get; }

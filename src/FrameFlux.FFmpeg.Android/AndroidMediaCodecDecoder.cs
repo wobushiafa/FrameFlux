@@ -78,6 +78,7 @@ internal sealed class AndroidMediaCodecDecoder : ISeekablePlatformVideoDecoder
     private bool _disposed;
     private int _outputWidth;
     private int _outputHeight;
+    private MediaStreamInfo _streamInfo = MediaStreamInfo.Empty;
 
     internal AndroidMediaCodecDecoder(
         string url,
@@ -127,6 +128,16 @@ internal sealed class AndroidMediaCodecDecoder : ISeekablePlatformVideoDecoder
             _cancellationToken = cancellationToken;
             _outputWidth = reader.Width;
             _outputHeight = reader.Height;
+            var readerStreamInfo = reader.MediaStreamInfo;
+            _streamInfo = readerStreamInfo.VideoWidth > 0 && readerStreamInfo.VideoHeight > 0
+                ? readerStreamInfo
+                : readerStreamInfo with
+                {
+                    VideoWidth = reader.Width,
+                    VideoHeight = reader.Height,
+                    VideoCodec = readerStreamInfo.VideoCodec ??
+                        (reader.Codec == NativeVideoCodec.Hevc ? "hevc" : "h264")
+                };
             _reader = reader;
             _codec = codec;
             VideoDecoderDiagnostics = $"Android MediaCodec ({codec.Name ?? mimeType})";
@@ -162,6 +173,8 @@ internal sealed class AndroidMediaCodecDecoder : ISeekablePlatformVideoDecoder
 
     public string VideoDecoderDiagnostics { get; }
 
+    public MediaStreamInfo MediaStreamInfo => Volatile.Read(ref _streamInfo);
+
     public long LastReadTicks { get; private set; }
 
     public long LastCodecTicks { get; private set; }
@@ -187,6 +200,7 @@ internal sealed class AndroidMediaCodecDecoder : ISeekablePlatformVideoDecoder
                         _bufferInfo.PresentationTimeUs / 1_000_000d,
                         _outputWidth,
                         _outputHeight,
+                        _output,
                         _sharedPresenter,
                         _cancellationToken);
                     return true;
@@ -300,6 +314,13 @@ internal sealed class AndroidMediaCodecDecoder : ISeekablePlatformVideoDecoder
         if (width <= 0 || height <= 0) return;
         _outputWidth = width;
         _outputHeight = height;
+        Volatile.Write(
+            ref _streamInfo,
+            Volatile.Read(ref _streamInfo) with
+            {
+                VideoWidth = width,
+                VideoHeight = height
+            });
         _output.SetDecodedVideoSize(width, height);
     }
 
@@ -336,6 +357,7 @@ internal sealed class AndroidMediaCodecFrame(
     double presentationSeconds,
     int width,
     int height,
+    IAndroidVideoSurfaceOutput surfaceOutput,
     IAndroidSharedSurfacePresenter? sharedPresenter = null,
     CancellationToken cancellationToken = default) : IPlatformDecodedVideoFrame
 {
@@ -353,7 +375,14 @@ internal sealed class AndroidMediaCodecFrame(
         if (index >= 0)
         {
             codec.ReleaseOutputBuffer(index, render: true);
-            sharedPresenter?.OnDecoderFrameRendered(cancellationToken);
+            if (sharedPresenter is not null)
+            {
+                sharedPresenter.OnDecoderFrameRendered(cancellationToken);
+            }
+            else
+            {
+                surfaceOutput.NotifyFrameRendered();
+            }
         }
     }
 

@@ -16,4 +16,9 @@ public interface IAndroidVideoSurfaceOutput : IMediaVideoOutput
     /// Updates the encoded video dimensions used by the presentation layout.
     /// </summary>
     void SetDecodedVideoSize(int width, int height);
+
+    /// <summary>
+    /// Notifies the output that a decoded video frame has been rendered onto its decoder Surface.
+    /// </summary>
+    void NotifyFrameRendered() { }
 }

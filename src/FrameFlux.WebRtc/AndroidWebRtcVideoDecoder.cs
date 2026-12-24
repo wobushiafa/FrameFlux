@@ -8,7 +8,7 @@ using SIPSorceryMedia.Abstractions;
 
 namespace FrameFlux.WebRtc;
 
-internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
+internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder, IWebRtcDirectSurfaceVideoDecoder
 {
     private const long CodecTimeoutMicroseconds = 10_000;
     private static readonly ConcurrentDictionary<string, string?> CachedHardwareCodecs = new(StringComparer.OrdinalIgnoreCase);
@@ -19,11 +19,17 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
     private MediaCodec? _codec;
     private readonly MediaCodec.BufferInfo _bufferInfo = new();
     private VideoCodecsEnum? _currentCodec;
+    private int _decodedWidth;
+    private int _decodedHeight;
     private byte[] _input = [];
     private long _nextTimestampMicroseconds;
     private VideoCodecsEnum? _failedCodec;
     private bool _disposed;
     private long _lastOutputTime;
+
+    public event Action<int, int>? SurfaceVideoSizeChanged;
+
+    public event Action<int, int, VideoCodecsEnum?>? SurfaceFrameRendered;
 
     public MediaVideoDecodingPolicy DecodingPolicy { get; set; } = MediaVideoDecodingPolicy.HardwarePreferred;
 
@@ -71,6 +77,9 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
     {
         decodedFrame = null;
         if (_disposed || encodedPayload.IsEmpty) return false;
+        DrainResult drainResult = default;
+        IAndroidVideoSurfaceOutput? surfaceOutput = null;
+        var decodedDirectSurface = false;
         lock (_sync)
         {
             if (DecodingPolicy == MediaVideoDecodingPolicy.SoftwareOnly ||
@@ -83,13 +92,14 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
 
             try
             {
+                surfaceOutput = _surfaceOutput;
                 EnsureCodec(format.Codec);
-                DrainOutput();
+                DrainOutput(ref drainResult);
                 var inputWaitStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 var inputIndex = _codec!.DequeueInputBuffer(CodecTimeoutMicroseconds);
                 if (inputIndex < 0)
                 {
-                    DrainOutput();
+                    DrainOutput(ref drainResult);
                     inputIndex = _codec.DequeueInputBuffer(CodecTimeoutMicroseconds);
                 }
                 var inputWait = RuntimeCompat.Elapsed(inputWaitStart).TotalMilliseconds;
@@ -107,8 +117,8 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
                 _codec.QueueInputBuffer(inputIndex, 0, length,
                     _nextTimestampMicroseconds, MediaCodecBufferFlags.None);
                 _nextTimestampMicroseconds += 33_333;
-                DrainOutput();
-                return true;
+                DrainOutput(ref drainResult);
+                decodedDirectSurface = true;
             }
             catch (Exception exception) when (exception is not WebRtcDecoderInputDroppedException &&
                 DecodingPolicy == MediaVideoDecodingPolicy.HardwarePreferred)
@@ -120,14 +130,30 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
                 return DecodeSoftware(encodedPayload, format, pool, out decodedFrame);
             }
         }
+
+        if (decodedDirectSurface)
+        {
+            PublishDrainResult(surfaceOutput, drainResult);
+            return true;
+        }
+
+        return false;
     }
 
     internal void DrainPendingOutput()
     {
+        DrainResult drainResult = default;
+        IAndroidVideoSurfaceOutput? surfaceOutput = null;
         lock (_sync)
         {
-            if (!_disposed && _codec is not null) DrainOutput();
+            if (!_disposed && _codec is not null)
+            {
+                surfaceOutput = _surfaceOutput;
+                DrainOutput(ref drainResult);
+            }
         }
+
+        PublishDrainResult(surfaceOutput, drainResult);
     }
 
     internal void Flush()
@@ -329,7 +355,7 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
             : !info.Name.StartsWith("OMX.google.", StringComparison.OrdinalIgnoreCase) &&
               !info.Name.StartsWith("c2.android.", StringComparison.OrdinalIgnoreCase);
 
-    private void DrainOutput()
+    private void DrainOutput(ref DrainResult result)
     {
         while (true)
         {
@@ -345,6 +371,10 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
                         $"MediaCodec output gap {RuntimeCompat.Elapsed(previous, now).TotalMilliseconds:F0} ms");
                 }
                 _codec.ReleaseOutputBuffer(outputIndex, render: true);
+                result.RenderedFrames++;
+                result.Width = _decodedWidth;
+                result.Height = _decodedHeight;
+                result.Codec = _currentCodec;
                 continue;
             }
             if (outputIndex == -2)
@@ -354,7 +384,15 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
                 {
                     var width = format.GetInteger(MediaFormat.KeyWidth);
                     var height = format.GetInteger(MediaFormat.KeyHeight);
-                    _surfaceOutput?.SetDecodedVideoSize(width, height);
+                    if (width > 0 && height > 0)
+                    {
+                        _decodedWidth = width;
+                        _decodedHeight = height;
+                        result.SizeChanged = true;
+                        result.Width = width;
+                        result.Height = height;
+                        _surfaceOutput?.SetDecodedVideoSize(width, height);
+                    }
                 }
                 continue;
             }
@@ -362,11 +400,43 @@ internal sealed class AndroidWebRtcVideoDecoder : IWebRtcVideoDecoder
         }
     }
 
+    private void PublishDrainResult(IAndroidVideoSurfaceOutput? surfaceOutput, DrainResult result)
+    {
+        if (result.SizeChanged && result.Width > 0 && result.Height > 0)
+        {
+            SurfaceVideoSizeChanged?.Invoke(result.Width, result.Height);
+        }
+
+        if (result.RenderedFrames > 0)
+        {
+            surfaceOutput?.NotifyFrameRendered();
+            var handler = SurfaceFrameRendered;
+            if (handler is not null)
+            {
+                for (var i = 0; i < result.RenderedFrames; i++)
+                {
+                    handler(result.Width, result.Height, result.Codec);
+                }
+            }
+        }
+    }
+
+    private struct DrainResult
+    {
+        public bool SizeChanged;
+        public int RenderedFrames;
+        public int Width;
+        public int Height;
+        public VideoCodecsEnum? Codec;
+    }
+
     private void ReleaseCodec()
     {
         var codec = _codec;
         _codec = null;
         _currentCodec = null;
+        _decodedWidth = 0;
+        _decodedHeight = 0;
         IsHardwareAccelerated = false;
         DecoderDescription = "FFmpeg CPU (SIMD)";
         if (codec is null) return;

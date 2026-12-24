@@ -7,6 +7,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaDiagnostics> DiagnosticsProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.TimeSpan?> DurationProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, FrameFlux.MediaVideoPresentationMode?> EffectivePresentationModeProperty
+  field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.Boolean> HasPresentedFrameProperty
   field Avalonia.DirectProperty<FrameFlux.Avalonia.MediaView, System.Boolean> IsHardwareVideoDecodingActiveProperty
   field Avalonia.StyledProperty<System.Boolean> IsLoopingProperty
   field Avalonia.StyledProperty<System.Boolean> IsMirroredProperty
@@ -37,6 +38,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   property FrameFlux.MediaDiagnostics Diagnostics { get; }
   property System.TimeSpan? Duration { get; }
   property FrameFlux.MediaVideoPresentationMode? EffectivePresentationMode { get; }
+  property System.Boolean HasPresentedFrame { get; }
   property System.Boolean IsHardwareVideoDecodingActive { get; }
   property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMirrored { get; set; }
@@ -61,6 +63,7 @@ class FrameFlux.Avalonia.MediaView : Avalonia.Controls.Control, Avalonia.Collect
   property System.String VideoDecoderDiagnostics { get; }
   property FrameFlux.MediaVideoRotation VideoRotation { get; set; }
   property System.Double Volume { get; set; }
+  event System.EventHandler? FirstFramePresented
   event System.EventHandler<FrameFlux.MediaVideoFrame>? FrameReceived
   event System.EventHandler? PlaybackCompleted
   event System.EventHandler<FrameFlux.MediaPlaybackErrorEventArgs>? PlaybackError
@@ -91,6 +94,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   field System.Windows.DependencyProperty DiagnosticsProperty
   field System.Windows.DependencyProperty DurationProperty
   field System.Windows.DependencyProperty EffectivePresentationModeProperty
+  field System.Windows.DependencyProperty HasPresentedFrameProperty
   field System.Windows.DependencyProperty IsHardwareVideoDecodingActiveProperty
   field System.Windows.DependencyProperty IsLoopingProperty
   field System.Windows.DependencyProperty IsMirroredProperty
@@ -120,6 +124,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   property FrameFlux.MediaDiagnostics Diagnostics { get; }
   property System.TimeSpan? Duration { get; }
   property FrameFlux.MediaVideoPresentationMode? EffectivePresentationMode { get; }
+  property System.Boolean HasPresentedFrame { get; }
   property System.Boolean IsHardwareVideoDecodingActive { get; }
   property System.Boolean IsLooping { get; set; }
   property System.Boolean IsMirrored { get; set; }
@@ -144,6 +149,7 @@ class FrameFlux.Wpf.MediaView : System.Windows.Controls.Grid, System.ComponentMo
   property System.String VideoDecoderDiagnostics { get; }
   property FrameFlux.MediaVideoRotation VideoRotation { get; set; }
   property System.Double Volume { get; set; }
+  event System.EventHandler? FirstFramePresented
   event System.EventHandler<FrameFlux.MediaVideoFrame>? FrameReceived
   event System.EventHandler? PlaybackCompleted
   event System.EventHandler<FrameFlux.MediaPlaybackErrorEventArgs>? PlaybackError

@@ -43,6 +43,7 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
     private FfmpegDecoder? _activeDecoder;
     private MediaRecordingStatistics _lastRecordingStatistics = MediaRecordingStatistics.Empty;
     private int _isBuffering;
+    private int _hasDecodedInitialFrame;
 
     public string VideoDecoderDiagnostics => Volatile.Read(ref _videoDecoderDiagnostics);
     internal MediaStreamInfo StreamInfo => Volatile.Read(ref _streamInfo);
@@ -299,6 +300,7 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
                     : TimeSpan.Zero;
                 var openSemaphoreEntered = false;
                 SemaphoreSlim? openSemaphore = null;
+                Volatile.Write(ref _hasDecodedInitialFrame, 0);
                 _frameDispatcher.BeginSession();
 
                 try
@@ -343,12 +345,26 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
                         decoder = new FfmpegDecoder(_url, _options, cancellationToken,
                             isBuffering =>
                             {
-                                Volatile.Write(ref _isBuffering, isBuffering ? 1 : 0);
+                                if (isBuffering)
+                                {
+                                    Volatile.Write(ref _isBuffering, 1);
+                                    if (_isRunning && _playbackGate.IsSet)
+                                    {
+                                        RaiseConnectionStateChanged(PlaybackConnectionState.Buffering);
+                                    }
+
+                                    return;
+                                }
+
+                                if (Volatile.Read(ref _hasDecodedInitialFrame) == 0)
+                                {
+                                    return;
+                                }
+
+                                Volatile.Write(ref _isBuffering, 0);
                                 if (_isRunning && _playbackGate.IsSet)
                                 {
-                                    RaiseConnectionStateChanged(isBuffering
-                                        ? PlaybackConnectionState.Buffering
-                                        : PlaybackConnectionState.Connected);
+                                    RaiseConnectionStateChanged(PlaybackConnectionState.Connected);
                                 }
                             });
                     }
@@ -362,10 +378,14 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
                         Volatile.Write(ref _streamInfo, decoder.MediaStreamInfo);
                         _ = ProcessPendingSeek(decoder);
                     }
-                    else if (platformDecoder is ISeekablePlatformVideoDecoder seekableDecoder)
+                    else if (platformDecoder is not null)
                     {
-                        Interlocked.Exchange(ref _durationTicks, seekableDecoder.Duration?.Ticks ?? -1);
-                        _ = ProcessPendingSeek(seekableDecoder);
+                        Volatile.Write(ref _streamInfo, platformDecoder.MediaStreamInfo);
+                        if (platformDecoder is ISeekablePlatformVideoDecoder seekableDecoder)
+                        {
+                            Interlocked.Exchange(ref _durationTicks, seekableDecoder.Duration?.Ticks ?? -1);
+                            _ = ProcessPendingSeek(seekableDecoder);
+                        }
                     }
                     if ((platformDecoder?.HasAudio ?? decoder!.HasAudio) && _options.EnableAudio)
                     {
@@ -397,10 +417,8 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
                     HardwareVideoDecodingChanged?.Invoke(
                         this,
                         platformDecoder?.IsHardwareVideoDecodingActive ?? decoder!.IsHardwareVideoDecodingActive);
-                    Volatile.Write(ref _isBuffering, _isHttpMedia ? 1 : 0);
-                    RaiseConnectionStateChanged(_isHttpMedia
-                        ? PlaybackConnectionState.Buffering
-                        : PlaybackConnectionState.Connected);
+                    Volatile.Write(ref _isBuffering, 1);
+                    RaiseConnectionStateChanged(PlaybackConnectionState.Buffering);
                     var loopOutcome = platformDecoder is not null
                         ? RunPlatformDecodeLoop(
                             platformDecoder,
@@ -563,6 +581,21 @@ internal sealed partial class FfmpegPlaybackClient : IDisposable
         }
 
         return true;
+    }
+
+    private void MarkInitialFrameDecoded()
+    {
+        var isInitialFrame = Interlocked.Exchange(ref _hasDecodedInitialFrame, 1) == 0;
+        if (isInitialFrame || (_isHttpMedia && Volatile.Read(ref _isBuffering) != 0))
+        {
+            Volatile.Write(ref _isBuffering, 0);
+            if (_isRunning &&
+                _playbackGate.IsSet &&
+                _connectionState == PlaybackConnectionState.Buffering)
+            {
+                RaiseConnectionStateChanged(PlaybackConnectionState.Connected);
+            }
+        }
     }
 
     private void RaiseConnectionStateChanged(PlaybackConnectionState state)

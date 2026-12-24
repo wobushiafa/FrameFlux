@@ -137,6 +137,11 @@ public sealed class MediaView : Control, IAsyncDisposable
             nameof(PresentationDiagnostics),
             view => view.PresentationDiagnostics);
 
+    public static readonly DirectProperty<MediaView, bool> HasPresentedFrameProperty =
+        AvaloniaProperty.RegisterDirect<MediaView, bool>(
+            nameof(HasPresentedFrame),
+            view => view.HasPresentedFrame);
+
     private readonly MediaPlaybackController _playback = new();
     private readonly Action _refreshSnapshotAction;
     private readonly MediaPresentationCoordinator _presentation;
@@ -157,6 +162,7 @@ public sealed class MediaView : Control, IAsyncDisposable
     private string _videoDecoderDiagnostics = "Not started";
     private MediaVideoPresentationMode? _effectivePresentationMode;
     private string _presentationDiagnostics = MediaPresentationPolicy.DefaultDiagnostics;
+    private bool _hasPresentedFrame;
     private bool _hasOverlay;
     private bool _syncingPlaybackRate;
     private bool _syncingIsLooping;
@@ -171,7 +177,7 @@ public sealed class MediaView : Control, IAsyncDisposable
             mode => EffectivePresentationMode = mode,
             diagnostics => PresentationDiagnostics = diagnostics,
             OnPresentationFailed,
-            RefreshPlaybackSnapshot,
+            OnFramePresented,
             OnNativeOverlayUnavailable);
         _playback.StateChanged += OnPlayerStateChanged;
         _playback.Error += OnPlayerError;
@@ -383,7 +389,18 @@ public sealed class MediaView : Control, IAsyncDisposable
             value);
     }
 
+    public bool HasPresentedFrame
+    {
+        get => _hasPresentedFrame;
+        private set => SetAndRaise(
+            HasPresentedFrameProperty,
+            ref _hasPresentedFrame,
+            value);
+    }
+
     public event EventHandler<MediaPlaybackStateChangedEventArgs>? PlaybackStateChanged;
+
+    public event EventHandler? FirstFramePresented;
 
     public event EventHandler? PlaybackCompleted;
 
@@ -630,6 +647,7 @@ public sealed class MediaView : Control, IAsyncDisposable
             return;
         }
 
+        HasPresentedFrame = false;
         _presentation.Reset();
         ApplyVideoTransform(allowRestartForNativeSurface: false);
         var options = OpenOptions;
@@ -655,6 +673,7 @@ public sealed class MediaView : Control, IAsyncDisposable
         await _playback.StopAsync(cancellationToken);
         await _presentation.ReleaseResourcesAsync();
         _presentation.ClearSoftwareFallback();
+        HasPresentedFrame = false;
         RefreshPlaybackSnapshot();
     }
 
@@ -681,6 +700,32 @@ public sealed class MediaView : Control, IAsyncDisposable
                 }
             },
             DispatcherPriority.Normal);
+
+    private void OnFramePresented()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(OnFramePresented, DispatcherPriority.Render);
+            return;
+        }
+
+        if (_disposed || !_playback.HasPlayer)
+        {
+            return;
+        }
+
+        RefreshPlaybackSnapshot();
+        if (!HasPresentedFrame)
+        {
+            HasPresentedFrame = true;
+            FirstFramePresented?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     private void RefreshPlaybackSnapshot()
     {
@@ -877,6 +922,7 @@ public sealed class MediaView : Control, IAsyncDisposable
         {
             await _playback.StopAsync();
             await _presentation.ReleaseResourcesAsync();
+            HasPresentedFrame = false;
             if (_attached && Source is not null && PlayerFactory is not null)
             {
                 await StartCoreAsync(CancellationToken.None);

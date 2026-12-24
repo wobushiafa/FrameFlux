@@ -418,65 +418,62 @@ internal sealed class MediaPresentationCoordinator : IDisposable
 
     private void OnSoftwareFramePresented(object? sender, EventArgs args)
     {
-        _framePresented();
-        if (_softwareOutput.Visibility == Visibility.Visible &&
-            _compositedOutput.Visibility == Visibility.Collapsed &&
-            _nativePresenter.Visibility == Visibility.Collapsed)
+        if (_softwareOutput.Visibility != Visibility.Visible ||
+            _compositedOutput.Visibility != Visibility.Collapsed ||
+            _nativePresenter.Visibility != Visibility.Collapsed)
         {
-            return;
+            ApplyOverlayPlacement(useNativeOverlayHost: false);
+            _compositedOutput.Visibility = Visibility.Collapsed;
+            _nativePresenter.Visibility = Visibility.Collapsed;
+            _softwareOutput.Visibility = Visibility.Visible;
+            var diagnostics = _configuredRequestedMode == MediaVideoPresentationMode.SoftwareBitmap
+                ? "SoftwareBitmap"
+                : $"{_configuredRequestedMode} -> SoftwareBitmap (Decoder delivered software frames)";
+            UpdatePresentationState(MediaVideoPresentationMode.SoftwareBitmap, diagnostics);
         }
 
-        ApplyOverlayPlacement(useNativeOverlayHost: false);
-        _compositedOutput.Visibility = Visibility.Collapsed;
-        _nativePresenter.Visibility = Visibility.Collapsed;
-        _softwareOutput.Visibility = Visibility.Visible;
-        var diagnostics = _configuredRequestedMode == MediaVideoPresentationMode.SoftwareBitmap
-            ? "SoftwareBitmap"
-            : $"{_configuredRequestedMode} -> SoftwareBitmap (Decoder delivered software frames)";
-        UpdatePresentationState(MediaVideoPresentationMode.SoftwareBitmap, diagnostics);
+        _framePresented();
     }
 
     private void OnCompositedFramePresented(object? sender, EventArgs args)
     {
-        _framePresented();
-        if (_compositedOutput.Visibility == Visibility.Visible &&
-            _softwareOutput.Visibility == Visibility.Collapsed &&
-            _nativePresenter.Visibility == Visibility.Collapsed)
+        if (_compositedOutput.Visibility != Visibility.Visible ||
+            _softwareOutput.Visibility != Visibility.Collapsed ||
+            _nativePresenter.Visibility != Visibility.Collapsed)
         {
-            return;
+            ApplyOverlayPlacement(useNativeOverlayHost: false);
+            _nativePresenter.Visibility = Visibility.Collapsed;
+            _softwareOutput.Visibility = Visibility.Collapsed;
+            _compositedOutput.Visibility = Visibility.Visible;
+            var diagnostics = _configuredRequestedMode switch
+            {
+                MediaVideoPresentationMode.Automatic => "Automatic -> GpuComposition",
+                MediaVideoPresentationMode.GpuComposition => "GpuComposition",
+                _ => $"{_configuredRequestedMode} -> GpuComposition"
+            };
+            UpdatePresentationState(MediaVideoPresentationMode.GpuComposition, diagnostics);
         }
 
-        ApplyOverlayPlacement(useNativeOverlayHost: false);
-        _nativePresenter.Visibility = Visibility.Collapsed;
-        _softwareOutput.Visibility = Visibility.Collapsed;
-        _compositedOutput.Visibility = Visibility.Visible;
-        var diagnostics = _configuredRequestedMode switch
-        {
-            MediaVideoPresentationMode.Automatic => "Automatic -> GpuComposition",
-            MediaVideoPresentationMode.GpuComposition => "GpuComposition",
-            _ => $"{_configuredRequestedMode} -> GpuComposition"
-        };
-        UpdatePresentationState(MediaVideoPresentationMode.GpuComposition, diagnostics);
+        _framePresented();
     }
 
     private void OnNativeFramePresented(object? sender, EventArgs args)
     {
-        _framePresented();
-        if (_nativePresenter.Visibility == Visibility.Visible &&
-            _softwareOutput.Visibility == Visibility.Collapsed &&
-            _compositedOutput.Visibility == Visibility.Collapsed)
+        if (_nativePresenter.Visibility != Visibility.Visible ||
+            _softwareOutput.Visibility != Visibility.Collapsed ||
+            _compositedOutput.Visibility != Visibility.Collapsed)
         {
-            return;
+            _compositedOutput.Visibility = Visibility.Collapsed;
+            _softwareOutput.Visibility = Visibility.Collapsed;
+            _nativePresenter.Visibility = Visibility.Visible;
+            var useOverlayWindow = HasOverlayChildren() && _nativeOverlayHost.CanHost(out _);
+            ApplyOverlayPlacement(useNativeOverlayHost: useOverlayWindow);
+            UpdatePresentationState(
+                MediaVideoPresentationMode.NativeSurface,
+                useOverlayWindow ? "NativeSurface (Overlay window active)" : "NativeSurface");
         }
 
-        _compositedOutput.Visibility = Visibility.Collapsed;
-        _softwareOutput.Visibility = Visibility.Collapsed;
-        _nativePresenter.Visibility = Visibility.Visible;
-        var useOverlayWindow = HasOverlayChildren() && _nativeOverlayHost.CanHost(out _);
-        ApplyOverlayPlacement(useNativeOverlayHost: useOverlayWindow);
-        UpdatePresentationState(
-            MediaVideoPresentationMode.NativeSurface,
-            useOverlayWindow ? "NativeSurface (Overlay window active)" : "NativeSurface");
+        _framePresented();
     }
 
     private void OnNativeOverlayUnavailable(string reason)

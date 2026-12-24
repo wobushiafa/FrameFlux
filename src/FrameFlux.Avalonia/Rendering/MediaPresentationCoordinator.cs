@@ -332,90 +332,87 @@ internal sealed class MediaPresentationCoordinator : IAsyncDisposable
 
     private void OnSoftwareFramePresented(object? sender, EventArgs args)
     {
+        if (!_softwareOutput.IsVisible ||
+            _gpuOutput?.Surface.IsVisible == true ||
+            _nativeOutput?.Surface.IsVisible == true)
+        {
+            ApplyOverlayPlacement(useNativeOverlayHost: false);
+            if (_gpuOutput?.Surface.IsVisible == true)
+            {
+                _gpuOutput.Clear();
+                _gpuOutput.Surface.IsVisible = false;
+            }
+
+            if (_nativeOutput is not null)
+            {
+                _nativeOutput.Surface.IsVisible = false;
+            }
+
+            _softwareOutput.IsVisible = true;
+            var diagnostics = _configuredRequestedMode == MediaVideoPresentationMode.SoftwareBitmap
+                ? "SoftwareBitmap"
+                : $"{_configuredRequestedMode} -> SoftwareBitmap (Decoder delivered software frames)";
+            UpdatePresentationState(MediaVideoPresentationMode.SoftwareBitmap, diagnostics);
+        }
+
         _framePresented();
-        if (_softwareOutput.IsVisible &&
-            _gpuOutput?.Surface.IsVisible != true &&
-            _nativeOutput?.Surface.IsVisible != true)
-        {
-            return;
-        }
-
-        ApplyOverlayPlacement(useNativeOverlayHost: false);
-        if (_gpuOutput?.Surface.IsVisible == true)
-        {
-            _gpuOutput.Clear();
-            _gpuOutput.Surface.IsVisible = false;
-        }
-
-        if (_nativeOutput is not null)
-        {
-            _nativeOutput.Surface.IsVisible = false;
-        }
-
-        _softwareOutput.IsVisible = true;
-        var diagnostics = _configuredRequestedMode == MediaVideoPresentationMode.SoftwareBitmap
-            ? "SoftwareBitmap"
-            : $"{_configuredRequestedMode} -> SoftwareBitmap (Decoder delivered software frames)";
-        UpdatePresentationState(MediaVideoPresentationMode.SoftwareBitmap, diagnostics);
     }
 
     private void OnGpuFramePresented(object? sender, EventArgs args)
     {
+        if (_gpuOutput?.Surface.IsVisible != true ||
+            _softwareOutput.IsVisible ||
+            _nativeOutput?.Surface.IsVisible == true)
+        {
+            ApplyOverlayPlacement(useNativeOverlayHost: false);
+            if (_nativeOutput is not null)
+            {
+                _nativeOutput.Surface.IsVisible = false;
+            }
+
+            _softwareOutput.IsVisible = false;
+            if (_gpuOutput is not null)
+            {
+                _gpuOutput.Surface.IsVisible = true;
+            }
+
+            var diagnostics = _configuredRequestedMode switch
+            {
+                MediaVideoPresentationMode.Automatic => "Automatic -> GpuComposition",
+                MediaVideoPresentationMode.GpuComposition => "GpuComposition",
+                _ => $"{_configuredRequestedMode} -> GpuComposition"
+            };
+            UpdatePresentationState(MediaVideoPresentationMode.GpuComposition, diagnostics);
+        }
+
         _framePresented();
-        if (_gpuOutput?.Surface.IsVisible == true &&
-            !_softwareOutput.IsVisible &&
-            _nativeOutput?.Surface.IsVisible != true)
-        {
-            return;
-        }
-
-        ApplyOverlayPlacement(useNativeOverlayHost: false);
-        if (_nativeOutput is not null)
-        {
-            _nativeOutput.Surface.IsVisible = false;
-        }
-
-        _softwareOutput.IsVisible = false;
-        if (_gpuOutput is not null)
-        {
-            _gpuOutput.Surface.IsVisible = true;
-        }
-
-        var diagnostics = _configuredRequestedMode switch
-        {
-            MediaVideoPresentationMode.Automatic => "Automatic -> GpuComposition",
-            MediaVideoPresentationMode.GpuComposition => "GpuComposition",
-            _ => $"{_configuredRequestedMode} -> GpuComposition"
-        };
-        UpdatePresentationState(MediaVideoPresentationMode.GpuComposition, diagnostics);
     }
 
     private void OnNativeFramePresented(object? sender, EventArgs args)
     {
+        if (_nativeOutput?.Surface.IsVisible != true ||
+            _softwareOutput.IsVisible ||
+            _gpuOutput?.Surface.IsVisible == true)
+        {
+            if (_gpuOutput is not null)
+            {
+                _gpuOutput.Surface.IsVisible = false;
+            }
+
+            _softwareOutput.IsVisible = false;
+            if (_nativeOutput is not null)
+            {
+                _nativeOutput.Surface.IsVisible = true;
+            }
+
+            var useOverlayWindow = _overlay is not null && _nativeOverlayHost.CanHost(out _);
+            ApplyOverlayPlacement(useNativeOverlayHost: useOverlayWindow);
+            UpdatePresentationState(
+                MediaVideoPresentationMode.NativeSurface,
+                useOverlayWindow ? "NativeSurface (Overlay window active)" : "NativeSurface");
+        }
+
         _framePresented();
-        if (_nativeOutput?.Surface.IsVisible == true &&
-            !_softwareOutput.IsVisible &&
-            _gpuOutput?.Surface.IsVisible != true)
-        {
-            return;
-        }
-
-        if (_gpuOutput is not null)
-        {
-            _gpuOutput.Surface.IsVisible = false;
-        }
-
-        _softwareOutput.IsVisible = false;
-        if (_nativeOutput is not null)
-        {
-            _nativeOutput.Surface.IsVisible = true;
-        }
-
-        var useOverlayWindow = _overlay is not null && _nativeOverlayHost.CanHost(out _);
-        ApplyOverlayPlacement(useNativeOverlayHost: useOverlayWindow);
-        UpdatePresentationState(
-            MediaVideoPresentationMode.NativeSurface,
-            useOverlayWindow ? "NativeSurface (Overlay window active)" : "NativeSurface");
     }
 
     private void OnNativeOverlayTransparencyUnavailable(string reason)

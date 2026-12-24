@@ -33,6 +33,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
     private MediaSource? _source;
     private MediaOpenOptions _options = new();
     private MediaPlaybackState _state = MediaPlaybackState.Idle;
+    private volatile bool _playbackActive;
+    private bool _expectsInboundVideo = true;
+    private bool _expectsInboundAudio;
+    private bool _pendingReconnectRecovery;
     private IMediaVideoOutput? _videoOutput;
     private EventHandler<MediaVideoFrame>? _frameReceived;
     private MediaSnapshot? _latestSnapshot;
@@ -143,7 +147,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
                 RTCPeerConnection? peerConnection;
                 lock (_sync)
                 {
-                    peerConnection = !_disposed && _state == MediaPlaybackState.Playing
+                    peerConnection = !_disposed && IsPlaybackPipelineActive
                         ? _peerConnection
                         : null;
                 }
@@ -161,7 +165,16 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         {
             ffmpegDecoder.OneShotSnapshotCaptured += OnDecoderOneShotSnapshot;
         }
+
+        if (_decoder is IWebRtcDirectSurfaceVideoDecoder directSurfaceDecoder)
+        {
+            directSurfaceDecoder.SurfaceVideoSizeChanged += OnDirectSurfaceVideoSizeChanged;
+            directSurfaceDecoder.SurfaceFrameRendered += OnDirectSurfaceFrameRendered;
+        }
     }
+
+    private bool IsPlaybackPipelineActive =>
+        _playbackActive || _state is MediaPlaybackState.Playing or MediaPlaybackState.Buffering;
 
     public MediaSource? Source
     {
@@ -918,6 +931,12 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
                 return;
             }
 
+            if (state == RTCPeerConnectionState.connected)
+            {
+                OnPeerConnectionConnected();
+                return;
+            }
+
             // SIPSorcery can report peer "failed" for a transient ICE
             // disconnect during DTLS negotiation, then recover on the next
             // consent check. Faulting here would disable decode permanently.
@@ -939,8 +958,13 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         {
             var audioFormat = pc.AudioStream?.GetSendingFormat();
             var videoFormat = pc.VideoStream?.GetSendingFormat();
+            var expectsInboundVideo = HasInboundTrack(pc.VideoRemoteTrack, _effectiveVideoDirection);
+            var expectsInboundAudio = _options.Audio.IsEnabled &&
+                HasInboundTrack(pc.AudioRemoteTrack, _effectiveAudioDirection);
             lock (_sync)
             {
+                _expectsInboundVideo = expectsInboundVideo;
+                _expectsInboundAudio = expectsInboundAudio;
                 if (audioFormat is { } af && !af.IsEmpty())
                 {
                     _negotiatedOutboundAudioFormat ??= af.ToAudioFormat();
@@ -957,6 +981,13 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             // Negotiated format may still arrive asynchronously on ICE/SDP answer completion.
         }
     }
+
+    private static bool HasInboundTrack(
+        MediaStreamTrack? remoteTrack,
+        WebRtcMediaDirection localDirection) =>
+        localDirection != WebRtcMediaDirection.SendOnly &&
+        remoteTrack is not null &&
+        remoteTrack.StreamStatus is MediaStreamStatusEnum.SendOnly or MediaStreamStatusEnum.SendRecv;
 
     private static MediaStreamStatusEnum MapStreamDirection(WebRtcMediaDirection direction) =>
         direction switch
@@ -1337,7 +1368,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             RuntimeCompat.NotDisposed(_disposed, this);
             if (_state != MediaPlaybackState.Ready && _state != MediaPlaybackState.Paused)
             {
-                if (_state == MediaPlaybackState.Playing)
+                if (_state is MediaPlaybackState.Playing or MediaPlaybackState.Buffering)
                 {
                     return;
                 }
@@ -1354,8 +1385,12 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             if (sharedLease is not null)
             {
                 _playbackStopwatch.Restart();
+                _playbackActive = true;
                 await sharedLease.Session.AttachConsumerAsync(this, cancellationToken).ConfigureAwait(false);
-                SetState(MediaPlaybackState.Playing);
+                var sharedState = sharedLease.Session.State;
+                SetState(sharedState is MediaPlaybackState.Idle or MediaPlaybackState.Ready
+                    ? MediaPlaybackState.Buffering
+                    : sharedState);
                 return;
             }
 
@@ -1363,7 +1398,18 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             await _videoSink.StartVideoSink().ConfigureAwait(false);
             _audioOutput.Resume();
             _framePool.StartAcceptingReturns();
-            SetState(MediaPlaybackState.Playing);
+            MediaPlaybackState initialPlayState;
+            lock (_sync)
+            {
+                _playbackActive = true;
+                initialPlayState = !_expectsInboundVideo &&
+                                   !_expectsInboundAudio &&
+                                   _peerConnection?.connectionState == RTCPeerConnectionState.connected
+                    ? MediaPlaybackState.Playing
+                    : MediaPlaybackState.Buffering;
+            }
+
+            SetState(initialPlayState);
             if (_effectiveVideoDirection != WebRtcMediaDirection.SendOnly)
             {
                 StartKeyFrameRequester();
@@ -1428,7 +1474,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
                 return cached with { Data = cached.Data.ToArray() };
             }
 
-            if (_disposed || _state != MediaPlaybackState.Playing)
+            if (_disposed || _state is not (MediaPlaybackState.Playing or MediaPlaybackState.Buffering))
             {
                 return null;
             }
@@ -1478,7 +1524,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             RuntimeCompat.NotDisposed(_disposed, this);
             sharedLease = _sharedLease;
             if (sharedLease is null &&
-                _state is not (MediaPlaybackState.Playing or MediaPlaybackState.Ready))
+                _state is not (MediaPlaybackState.Playing or MediaPlaybackState.Buffering or MediaPlaybackState.Ready))
             {
                 return RuntimeCompat.Failure(
                     new InvalidOperationException("Open and play a WebRTC stream before recording."));
@@ -1578,6 +1624,11 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             {
                 ffmpegDecoder.OneShotSnapshotCaptured -= OnDecoderOneShotSnapshot;
             }
+            if (_decoder is IWebRtcDirectSurfaceVideoDecoder directSurfaceDecoder)
+            {
+                directSurfaceDecoder.SurfaceVideoSizeChanged -= OnDirectSurfaceVideoSizeChanged;
+                directSurfaceDecoder.SurfaceFrameRendered -= OnDirectSurfaceFrameRendered;
+            }
             await StopInternalAsync(CancellationToken.None).ConfigureAwait(false);
             if (_ownsAudioDecoder)
             {
@@ -1604,7 +1655,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
     {
         RuntimeCompat.NotNull(frameLease, nameof(frameLease));
 
-        if (_disposed || _state != MediaPlaybackState.Playing)
+        if (_disposed || !IsPlaybackPipelineActive)
         {
             frameLease.Dispose();
             return;
@@ -1692,6 +1743,12 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         }
 
         // Present to video output
+        PresentFrameToOutput(frameLease, output);
+        MarkMediaFlowActive(isVideo: true);
+    }
+
+    private void PresentFrameToOutput(IMediaFrameLease frameLease, IMediaVideoOutput? output)
+    {
         if (output is null)
         {
             frameLease.Dispose();
@@ -1858,7 +1915,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
     private void OnVideoSinkRawImage(RawImage rawImage)
     {
-        if (_disposed || _state != MediaPlaybackState.Playing || rawImage.Sample == IntPtr.Zero)
+        if (_disposed || !IsPlaybackPipelineActive || rawImage.Sample == IntPtr.Zero)
         {
             return;
         }
@@ -1906,7 +1963,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
     private void OnVideoSinkSample(byte[] sample, uint width, uint height, int stride, VideoPixelFormatsEnum format)
     {
-        if (_disposed || _state != MediaPlaybackState.Playing || sample.Length == 0)
+        if (_disposed || !IsPlaybackPipelineActive || sample.Length == 0)
         {
             return;
         }
@@ -1960,7 +2017,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
     private void DecodeVideoFrame(IPEndPoint endpoint, uint timestamp, byte[] payload, VideoFormat format)
     {
-        if (_disposed || _state != MediaPlaybackState.Playing)
+        if (_disposed || !IsPlaybackPipelineActive)
         {
             return;
         }
@@ -2000,7 +2057,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             {
                 var decodeStart = Stopwatch.GetTimestamp();
                 var decoded = _decoder.TryDecode(payload, format, _framePool, out var decodedFrame);
-                if (decoded && decodedFrame is not null)
+                if (decoded)
                 {
                     var elapsedMs = RuntimeCompat.Elapsed(decodeStart).TotalMilliseconds;
                     lock (_sync)
@@ -2011,7 +2068,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
                             : (_decodeMilliseconds * 0.8d) + (elapsedMs * 0.2d);
                     }
 
-                    DeliverFrame(decodedFrame);
+                    if (decodedFrame is not null)
+                    {
+                        DeliverFrame(decodedFrame);
+                    }
                 }
             }
         }
@@ -2169,7 +2229,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
         lock (_sync)
         {
-            if (_disposed || _peerConnection is null || _state != MediaPlaybackState.Playing)
+            if (_disposed || _peerConnection is null || !IsPlaybackPipelineActive)
             {
                 return;
             }
@@ -2383,6 +2443,8 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         SharedWebRtcSessionLease? sharedLease;
         lock (_sync)
         {
+            _playbackActive = false;
+            _pendingReconnectRecovery = false;
             sharedLease = _sharedLease;
             _sharedLease = null;
         }
@@ -2468,7 +2530,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
     private void OnAudioFrameReceived(EncodedAudioFrame frame)
     {
-        if (_disposed || _state != MediaPlaybackState.Playing || !_options.Audio.IsEnabled)
+        if (_disposed || !IsPlaybackPipelineActive || !_options.Audio.IsEnabled)
         {
             return;
         }
@@ -2486,11 +2548,13 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             activeRecorder.TryEnqueueAudioFrame(frame);
         }
 
+        var decodedAudio = false;
         if (format.Codec == AudioCodecsEnum.OPUS && _audioDecoder is not null)
         {
             if (_audioDecoder.TryDecode(encoded, format, out var opusPcm, out var sampleRate, out var channels) &&
                 opusPcm.Length > 0)
             {
+                decodedAudio = true;
                 RecordAudioStreamInfo("opus", sampleRate, channels);
                 WebRtcAudioGain.Apply(opusPcm, _options.Audio.GainDecibels);
                 _audioOutput.EnsureFormat(sampleRate, channels);
@@ -2505,6 +2569,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         }
         else if (format.Codec == AudioCodecsEnum.PCMA)
         {
+            decodedAudio = true;
             var sampleRate = format.ClockRate > 0 ? format.ClockRate : 8000;
             RecordAudioStreamInfo("pcma", sampleRate, 1);
             _audioOutput.EnsureFormat(sampleRate, 1);
@@ -2530,6 +2595,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         }
         else if (format.Codec == AudioCodecsEnum.PCMU)
         {
+            decodedAudio = true;
             var sampleRate = format.ClockRate > 0 ? format.ClockRate : 8000;
             RecordAudioStreamInfo("pcmu", sampleRate, 1);
             _audioOutput.EnsureFormat(sampleRate, 1);
@@ -2552,6 +2618,11 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 
                 remaining = remaining[chunk..];
             }
+        }
+
+        if (decodedAudio)
+        {
+            MarkMediaFlowActive(isVideo: false);
         }
     }
 
@@ -2683,6 +2754,7 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             "ConnectionFailed",
             $"{message} Reconnecting in {delay.TotalSeconds:F1}s...",
             IsRecoverable: true));
+        _playbackActive = false;
         SetState(MediaPlaybackState.Reconnecting);
         StartReconnectAttempt(failedGeneration, delay);
     }
@@ -2732,15 +2804,33 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
                     await _videoSink.StartVideoSink().ConfigureAwait(false);
                     _audioOutput.Resume();
                     _framePool.StartAcceptingReturns();
+                    MediaPlaybackState reconnectedState;
                     lock (_sync)
                     {
-                        _reconnectConsecutiveFailures = 0;
-                        _reconnectNextDelay = TimeSpan.Zero;
-                        _reconnectRecoveryCount++;
+                        _playbackActive = true;
+                        var sendOnlyConnected = !_expectsInboundVideo &&
+                                                !_expectsInboundAudio &&
+                                                _peerConnection?.connectionState == RTCPeerConnectionState.connected;
+                        if (sendOnlyConnected)
+                        {
+                            _pendingReconnectRecovery = false;
+                            _reconnectConsecutiveFailures = 0;
+                            _reconnectNextDelay = TimeSpan.Zero;
+                            _reconnectRecoveryCount++;
+                            reconnectedState = MediaPlaybackState.Playing;
+                        }
+                        else
+                        {
+                            _pendingReconnectRecovery = true;
+                            reconnectedState = MediaPlaybackState.Buffering;
+                        }
                     }
 
-                    SetState(MediaPlaybackState.Playing);
-                    StartKeyFrameRequester();
+                    SetState(reconnectedState);
+                    if (_effectiveVideoDirection != WebRtcMediaDirection.SendOnly)
+                    {
+                        StartKeyFrameRequester();
+                    }
                 }
                 finally
                 {
@@ -2882,6 +2972,135 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         }
     }
 
+    private void OnDirectSurfaceVideoSizeChanged(int width, int height)
+    {
+        if (_disposed || width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            _videoWidth = width;
+            _videoHeight = height;
+        }
+    }
+
+    private void OnDirectSurfaceFrameRendered(int width, int height, VideoCodecsEnum? codec)
+    {
+        if (_disposed || !IsPlaybackPipelineActive)
+        {
+            return;
+        }
+
+        var nowTicks = Stopwatch.GetTimestamp();
+        var prevPresented = Interlocked.Exchange(ref _lastPresentedFrameTimestamp, nowTicks);
+        var measuredFps = prevPresented != 0
+            ? 1d / Math.Max(0.0001d, RuntimeCompat.Elapsed(prevPresented, nowTicks).TotalSeconds)
+            : 0d;
+
+        lock (_sync)
+        {
+            if (width > 0 && height > 0)
+            {
+                _videoWidth = width;
+                _videoHeight = height;
+            }
+
+            if (codec is { } videoCodec)
+            {
+                _videoCodecName = videoCodec.ToString();
+            }
+
+            if (measuredFps is > 0.1d and < 500d)
+            {
+                _videoFrameRate = _videoFrameRate <= 0d
+                    ? measuredFps
+                    : (_videoFrameRate * 0.85d) + (measuredFps * 0.15d);
+            }
+        }
+
+        Interlocked.Increment(ref _frameSequence);
+        MarkMediaFlowActive(isVideo: true);
+    }
+
+    private void OnPeerConnectionConnected()
+    {
+        var shouldTransitionSendOnly = false;
+        var shouldRequestKeyFrame = false;
+        lock (_sync)
+        {
+            if (_disposed || !_playbackActive)
+            {
+                return;
+            }
+
+            if (!_expectsInboundVideo && !_expectsInboundAudio)
+            {
+                if (_pendingReconnectRecovery)
+                {
+                    _pendingReconnectRecovery = false;
+                    _reconnectConsecutiveFailures = 0;
+                    _reconnectNextDelay = TimeSpan.Zero;
+                    _reconnectRecoveryCount++;
+                }
+
+                if (_state == MediaPlaybackState.Buffering)
+                {
+                    shouldTransitionSendOnly = true;
+                }
+            }
+            else if (_effectiveVideoDirection != WebRtcMediaDirection.SendOnly && !_hasReceivedKeyFrame)
+            {
+                shouldRequestKeyFrame = true;
+            }
+        }
+
+        if (shouldTransitionSendOnly)
+        {
+            SetState(MediaPlaybackState.Playing);
+        }
+        else if (shouldRequestKeyFrame)
+        {
+            StartKeyFrameRequester();
+        }
+    }
+
+    private void MarkMediaFlowActive(bool isVideo)
+    {
+        var shouldTransitionToPlaying = false;
+        lock (_sync)
+        {
+            if (_disposed || !_playbackActive)
+            {
+                return;
+            }
+
+            if (!isVideo && _expectsInboundVideo)
+            {
+                return;
+            }
+
+            if (_pendingReconnectRecovery)
+            {
+                _pendingReconnectRecovery = false;
+                _reconnectConsecutiveFailures = 0;
+                _reconnectNextDelay = TimeSpan.Zero;
+                _reconnectRecoveryCount++;
+            }
+
+            if (_state == MediaPlaybackState.Buffering)
+            {
+                shouldTransitionToPlaying = true;
+            }
+        }
+
+        if (shouldTransitionToPlaying)
+        {
+            SetState(MediaPlaybackState.Playing);
+        }
+    }
+
     private void SetState(MediaPlaybackState newState)
     {
         MediaPlaybackState oldState;
@@ -2923,6 +3142,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         lock (_sync)
         {
             _lastError = error.Message;
+            if (!error.IsRecoverable)
+            {
+                _playbackActive = false;
+            }
         }
 
         if (!error.IsRecoverable)

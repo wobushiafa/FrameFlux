@@ -121,4 +121,109 @@ public sealed class FfmpegPlaybackComponentTests
         Assert.Equal(1000d, snapshot.DecodeMilliseconds);
         Assert.Equal(1000d, snapshot.DispatchMilliseconds);
     }
+
+    [Fact]
+    public void PlatformDecodeLoop_TransitionsFromBufferingToConnectedOnFirstFrameAndUpdatesStreamInfo()
+    {
+        var client = new FfmpegPlaybackClient(
+            "rtsp://127.0.0.1/live",
+            new FfmpegPlaybackOptions { EnableAudio = false });
+        var states = new List<PlaybackConnectionState>();
+        client.ConnectionStateChanged += (_, args) => states.Add(args.NewState);
+
+        var isRunningField = typeof(FfmpegPlaybackClient).GetField(
+            "_isRunning",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var isBufferingField = typeof(FfmpegPlaybackClient).GetField(
+            "_isBuffering",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var raiseStateMethod = typeof(FfmpegPlaybackClient).GetMethod(
+            "RaiseConnectionStateChanged",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var runPlatformLoopMethod = typeof(FfmpegPlaybackClient).GetMethod(
+            "RunPlatformDecodeLoop",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        isRunningField.SetValue(client, true);
+        isBufferingField.SetValue(client, 1);
+        raiseStateMethod.Invoke(client, [PlaybackConnectionState.Buffering]);
+
+        Assert.Single(states);
+        Assert.Equal(PlaybackConnectionState.Buffering, states[0]);
+        Assert.True(client.IsBuffering);
+
+        using var cts = new CancellationTokenSource();
+        var presentedCount = 0;
+        var stateDuringPresent = PlaybackConnectionState.Idle;
+        using var decoder = new SingleFramePlatformDecoder(
+            new MediaStreamInfo(1280, 720, 25d, "h264", null, 0, 0),
+            onPresented: () =>
+            {
+                presentedCount++;
+                stateDuringPresent = states[^1];
+            },
+            onEndOfStream: () =>
+            {
+                isRunningField.SetValue(client, false);
+                cts.Cancel();
+            });
+        var tracker = new FfmpegPerformanceTracker(_ => { });
+
+        runPlatformLoopMethod.Invoke(client, [decoder, null, tracker, TimeSpan.Zero, cts]);
+
+        Assert.Equal(1, presentedCount);
+        Assert.Equal(PlaybackConnectionState.Buffering, stateDuringPresent);
+        Assert.Equal([PlaybackConnectionState.Buffering, PlaybackConnectionState.Connected], states);
+        Assert.False(client.IsBuffering);
+        Assert.Equal(1280, client.StreamInfo.VideoWidth);
+        Assert.Equal(720, client.StreamInfo.VideoHeight);
+        Assert.Equal("h264", client.StreamInfo.VideoCodec);
+        client.Dispose();
+    }
+
+    private sealed class SingleFramePlatformDecoder(
+        MediaStreamInfo streamInfo,
+        Action onPresented,
+        Action onEndOfStream) : IPlatformVideoDecoder
+    {
+        private bool _delivered;
+
+        public bool HasAudio => false;
+        public bool IsHardwareVideoDecodingActive => true;
+        public string VideoDecoderDiagnostics => "Stub Platform Decoder";
+        public MediaStreamInfo MediaStreamInfo => streamInfo;
+        public long LastReadTicks => 1;
+        public long LastCodecTicks => 1;
+
+        public bool TryDecodeNextFrame(out IPlatformDecodedVideoFrame? frame)
+        {
+            if (_delivered)
+            {
+                onEndOfStream();
+                frame = null;
+                return false;
+            }
+
+            _delivered = true;
+            frame = new StubPlatformFrame(streamInfo.VideoWidth, streamInfo.VideoHeight, onPresented);
+            return true;
+        }
+
+        public bool TryDequeueAudioFrame(out NativeAudioFrame? frame)
+        {
+            frame = null;
+            return false;
+        }
+
+        public void Dispose() { }
+
+        private sealed class StubPlatformFrame(int width, int height, Action onPresented) : IPlatformDecodedVideoFrame
+        {
+            public int Width { get; } = width;
+            public int Height { get; } = height;
+            public double? PresentationSeconds => 0d;
+            public void Present() => onPresented();
+            public void Dispose() { }
+        }
+    }
 }
