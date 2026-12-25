@@ -234,10 +234,11 @@ internal sealed class SharedWebRtcSession : IAsyncDisposable
     internal void RefreshHardwareOutputPreference()
     {
         var consumers = _consumersSnapshot;
-        var allSupportD3D11 = OperatingSystem.IsWindows() &&
-                              consumers.Length > 0 &&
-                              consumers.All(c => c.SupportsD3D11Texture);
-        _physicalPlayer.SetHardwareTextureOutputAllowed(allSupportD3D11);
+        var allSupportHardware = consumers.Length > 0 &&
+            (OperatingSystem.IsWindows()
+                ? consumers.All(c => c.SupportsD3D11Texture)
+                : OperatingSystem.IsLinux() && consumers.All(c => c.SupportsDmaBuf));
+        _physicalPlayer.SetHardwareTextureOutputAllowed(allSupportHardware);
     }
 
     internal void RequestKeyFrame() => _physicalPlayer.RequestKeyFrame();
@@ -351,7 +352,9 @@ internal sealed class SharedWebRtcSession : IAsyncDisposable
         public MediaFrameStorageKind PreferredFrameStorage =>
             OperatingSystem.IsWindows()
                 ? MediaFrameStorageKind.D3D11Texture
-                : MediaFrameStorageKind.CpuMemory;
+                : OperatingSystem.IsLinux()
+                    ? MediaFrameStorageKind.DmaBuf
+                    : MediaFrameStorageKind.CpuMemory;
 
         public bool Supports(MediaFrameStorageKind storageKind, MediaPixelFormat pixelFormat) => true;
 
@@ -402,6 +405,7 @@ internal sealed class SharedWebRtcSession : IAsyncDisposable
 internal interface ISharedWebRtcConsumer
 {
     bool SupportsD3D11Texture { get; }
+    bool SupportsDmaBuf { get; }
     void DeliverSharedFrame(IMediaFrameLease frameLease);
     void OnSharedStateChanged(MediaPlaybackState state);
     void OnSharedError(MediaPlaybackError error);

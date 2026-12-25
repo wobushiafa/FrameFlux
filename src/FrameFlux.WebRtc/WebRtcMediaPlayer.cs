@@ -286,9 +286,13 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
 #if ANDROID
                 var modeDesc = _decoder is AndroidWebRtcVideoDecoder androidDecoder
                     ? androidDecoder.DecoderDescription
-                    : hwActive ? "D3D11VA (GPU)" : "FFmpeg CPU (SIMD)";
+                    : hwActive
+                        ? $"{(_decoder is FfmpegWebRtcVideoDecoder fd ? fd.ActiveHardwareBackendName : "D3D11VA")} (GPU)"
+                        : "FFmpeg CPU (SIMD)";
 #else
-                var modeDesc = hwActive ? "D3D11VA (GPU)" : "FFmpeg CPU (SIMD)";
+                var modeDesc = hwActive
+                    ? $"{(_decoder is FfmpegWebRtcVideoDecoder fd ? fd.ActiveHardwareBackendName : (OperatingSystem.IsLinux() ? "VAAPI" : "D3D11VA"))} (GPU)"
+                    : "FFmpeg CPU (SIMD)";
 #endif
                 var audioDiag = _audioOutput is IMediaAudioOutput mediaAudioOutput
                     ? mediaAudioOutput.Diagnostics
@@ -543,9 +547,17 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         }
 
         var output = _videoOutput;
-        var wantsD3D11 = output?.PreferredFrameStorage == MediaFrameStorageKind.D3D11Texture
-            || (output?.Supports(MediaFrameStorageKind.D3D11Texture, MediaPixelFormat.Unknown) ?? false);
+        var wantsD3D11 = OperatingSystem.IsWindows() &&
+            (output?.PreferredFrameStorage == MediaFrameStorageKind.D3D11Texture
+            || (output?.Supports(MediaFrameStorageKind.D3D11Texture, MediaPixelFormat.Unknown) ?? false));
         _decoder.CanOutputD3D11Texture = wantsD3D11;
+        if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
+        {
+            var wantsDmaBuf = OperatingSystem.IsLinux() &&
+                (output?.PreferredFrameStorage == MediaFrameStorageKind.DmaBuf
+                || (output?.Supports(MediaFrameStorageKind.DmaBuf, MediaPixelFormat.Unknown) ?? false));
+            ffmpegDecoder.CanOutputDmaBuf = wantsDmaBuf;
+        }
 #if ANDROID
         if (_decoder is AndroidWebRtcVideoDecoder androidDecoder)
         {
@@ -1755,13 +1767,24 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             return;
         }
 
-        // Case 1: D3D11 hardware texture frame
-        if (frameLease.StorageKind == MediaFrameStorageKind.D3D11Texture)
+        // Case 1: Hardware texture frame (Windows D3D11Texture / Linux DmaBuf)
+        if (frameLease.StorageKind is MediaFrameStorageKind.D3D11Texture or MediaFrameStorageKind.DmaBuf)
         {
-            if (!output.Supports(MediaFrameStorageKind.D3D11Texture, frameLease.PixelFormat))
+            var isDmaBuf = frameLease.StorageKind == MediaFrameStorageKind.DmaBuf;
+            if (!output.Supports(frameLease.StorageKind, frameLease.PixelFormat))
             {
                 frameLease.Dispose();
-                _decoder.CanOutputD3D11Texture = false;
+                if (isDmaBuf)
+                {
+                    if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
+                    {
+                        ffmpegDecoder.CanOutputDmaBuf = false;
+                    }
+                }
+                else
+                {
+                    _decoder.CanOutputD3D11Texture = false;
+                }
                 return;
             }
 
@@ -1776,7 +1799,17 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
             frameLease.Dispose();
             if (Interlocked.Increment(ref _consecutiveD3D11Failures) >= 3)
             {
-                _decoder.CanOutputD3D11Texture = false;
+                if (isDmaBuf)
+                {
+                    if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
+                    {
+                        ffmpegDecoder.CanOutputDmaBuf = false;
+                    }
+                }
+                else
+                {
+                    _decoder.CanOutputD3D11Texture = false;
+                }
             }
             return;
         }
@@ -2886,6 +2919,9 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
     bool ISharedWebRtcConsumer.SupportsD3D11Texture =>
         Volatile.Read(ref _videoOutput)?.Supports(MediaFrameStorageKind.D3D11Texture, MediaPixelFormat.Unknown) == true;
 
+    bool ISharedWebRtcConsumer.SupportsDmaBuf =>
+        Volatile.Read(ref _videoOutput)?.Supports(MediaFrameStorageKind.DmaBuf, MediaPixelFormat.Unknown) == true;
+
     void ISharedWebRtcConsumer.DeliverSharedFrame(IMediaFrameLease frameLease) =>
         DeliverFrame(frameLease);
 
@@ -2909,6 +2945,10 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         lock (_sync)
         {
             _decoder.CanOutputD3D11Texture = allowed && OperatingSystem.IsWindows();
+            if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
+            {
+                ffmpegDecoder.CanOutputDmaBuf = allowed && OperatingSystem.IsLinux();
+            }
         }
     }
 

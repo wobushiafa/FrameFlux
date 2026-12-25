@@ -72,6 +72,8 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
 
     public int D3D11ArraySlice { get; internal set; }
 
+    public MediaDmaBufFrameBuffer DmaBuf { get; internal set; }
+
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public bool TryGetCpuBuffer(out MediaCpuFrameBuffer buffer)
@@ -112,8 +114,14 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
 
     public bool TryGetDmaBuf(out MediaDmaBufFrameBuffer dmaBuf)
     {
-        dmaBuf = default;
-        return false;
+        if (IsDisposed || StorageKind != MediaFrameStorageKind.DmaBuf)
+        {
+            dmaBuf = default;
+            return false;
+        }
+
+        dmaBuf = DmaBuf;
+        return !dmaBuf.Objects.IsEmpty && !dmaBuf.Layers.IsEmpty;
     }
 
     public void Dispose()
@@ -122,6 +130,8 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         {
             return;
         }
+
+        DmaBuf = default;
 
         var nativeHandle = Interlocked.Exchange(ref _nativeHandle, IntPtr.Zero);
         if (nativeHandle != IntPtr.Zero)
@@ -155,6 +165,7 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         Plane2Stride = 0;
         D3D11Texture = IntPtr.Zero;
         D3D11ArraySlice = 0;
+        DmaBuf = default;
     }
 
     internal void ResetExternalBgra(int width, int height, IntPtr plane0, int stride)
@@ -175,6 +186,7 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         Plane2Stride = 0;
         D3D11Texture = IntPtr.Zero;
         D3D11ArraySlice = 0;
+        DmaBuf = default;
     }
 
     internal void ResetYuv420P(int width, int height, int yStride, int uvStride)
@@ -198,6 +210,7 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         Plane2Stride = uvStride;
         D3D11Texture = IntPtr.Zero;
         D3D11ArraySlice = 0;
+        DmaBuf = default;
     }
 
     internal void ResetExternalYuv420P(
@@ -226,6 +239,7 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         Plane2Stride = vStride;
         D3D11Texture = IntPtr.Zero;
         D3D11ArraySlice = 0;
+        DmaBuf = default;
     }
 
     internal void ResetNv12(int width, int height, int yStride, int uvStride)
@@ -247,6 +261,7 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         Plane2Stride = 0;
         D3D11Texture = IntPtr.Zero;
         D3D11ArraySlice = 0;
+        DmaBuf = default;
     }
 
     internal void ResetExternalNv12(
@@ -273,6 +288,7 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         Plane2Stride = 0;
         D3D11Texture = IntPtr.Zero;
         D3D11ArraySlice = 0;
+        DmaBuf = default;
     }
 
     internal void ResetD3D11(int width, int height, IntPtr texture, int arraySlice)
@@ -291,6 +307,28 @@ public sealed class WebRtcMediaFrameLease : IMediaFrameLease
         Plane2Stride = 0;
         D3D11Texture = texture;
         D3D11ArraySlice = arraySlice;
+        DmaBuf = default;
+    }
+
+    internal void ResetDmaBuf(int width, int height, MediaDmaBufFrameBuffer dmaBuf)
+    {
+        Volatile.Write(ref _disposed, 0);
+        Buffer = IntPtr.Zero;
+        Size = 0;
+        Width = width;
+        Height = height;
+        Stride = 0;
+        PixelFormat = MediaPixelFormat.Unknown;
+        StorageKind = MediaFrameStorageKind.DmaBuf;
+        Plane0 = IntPtr.Zero;
+        Plane1 = IntPtr.Zero;
+        Plane2 = IntPtr.Zero;
+        Plane0Stride = 0;
+        Plane1Stride = 0;
+        Plane2Stride = 0;
+        D3D11Texture = IntPtr.Zero;
+        D3D11ArraySlice = 0;
+        DmaBuf = dmaBuf;
     }
 
     internal void UpdateBuffer(IntPtr newBuffer, int newSize)

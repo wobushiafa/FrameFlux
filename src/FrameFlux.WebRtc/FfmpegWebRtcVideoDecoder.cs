@@ -6,7 +6,8 @@ namespace FrameFlux.WebRtc;
 /// <summary>
 /// High-performance video decoder that dynamically binds to native FFmpeg libraries (avcodec/avutil)
 /// if available in the application runtime directory.
-/// Supports H.264, H.265 (HEVC), VP8, VP9, and AV1, with D3D11VA hardware acceleration on Windows.
+/// Supports H.264, H.265 (HEVC), VP8, VP9, and AV1, with D3D11VA hardware acceleration on Windows
+/// and VAAPI + DRM PRIME DMA-BUF zero-copy hardware acceleration on Linux.
 /// </summary>
 public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
 {
@@ -22,6 +23,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         }
     });
     private static IntPtr _avUtilHandle;
+    private static IntPtr _swResampleHandle;
     private static IntPtr _avCodecHandle;
 
     private static AvCodecFindDecoderByName? _findDecoderByName;
@@ -44,6 +46,9 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     private static AvBufferRef? _bufferRef;
     private static AvBufferUnref? _bufferUnref;
     private static AvHwFrameTransferData? _hwFrameTransferData;
+    private static AvHwFrameMap? _hwFrameMap;
+    private static AvGetPixFmt? _getPixFmt;
+    private static AvFrameCopyProps? _frameCopyProps;
     private static AvCodecGetHwFramesParameters? _codecGetHwFramesParams;
     private static AvHwFrameCtxInit? _hwFrameCtxInit;
     private static AvOptFind? _optFind;
@@ -66,6 +71,8 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     private IntPtr _frame;
     private IntPtr _transferFrame;
     private int _currentHwPixelFormat = -1;
+    private int _drmPrimePixelFormat = -1;
+    private string _activeHardwareBackendName = OperatingSystem.IsLinux() ? "VAAPI" : "D3D11VA";
     private static readonly AvCodecGetFormat GetFormatHandler = SelectHardwareFormat;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, HardwareFormatState> HardwareFormats = new();
     private IntPtr _getFormatPointer;
@@ -128,14 +135,19 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
 
     private static List<string> BuildNativeSearchDirectories()
     {
+        var rid = RuntimeCompat.RuntimeIdentifier;
         var searchDirs = new List<string>
         {
             AppContext.BaseDirectory,
-            Path.Combine(AppContext.BaseDirectory, "runtimes", RuntimeCompat.RuntimeIdentifier, "native"),
-            Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native"),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\native\artifacts\runtimes\win-x64\native")),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\native\artifacts\runtimes\win-x64\native"))
+            Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native"),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "native", "artifacts", "runtimes", rid, "native")),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "native", "artifacts", "runtimes", rid, "native"))
         };
+        if (OperatingSystem.IsWindows() && !string.Equals(rid, "win-x64", StringComparison.OrdinalIgnoreCase))
+        {
+            searchDirs.Add(Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native"));
+        }
+
         if (_nativeLibraryDirectory is not null)
         {
             searchDirs.Insert(0, _nativeLibraryDirectory);
@@ -172,6 +184,13 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
     /// Gets or sets a value indicating whether D3D11 hardware texture output is preferred and supported by the current presenter.
     /// </summary>
     public bool CanOutputD3D11Texture { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether Linux DRM PRIME DMA-BUF hardware texture output is preferred and supported by the current presenter.
+    /// </summary>
+    internal bool CanOutputDmaBuf { get; set; } = true;
+
+    internal string ActiveHardwareBackendName => _activeHardwareBackendName;
 
     /// <summary>
     /// Gets or sets the high-level hardware memory profile balancing single-stream fidelity
@@ -329,11 +348,17 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
                     var lineSize1 = Marshal.ReadInt32(sourceFrame, 68);
                     var lineSize2 = Marshal.ReadInt32(sourceFrame, 72);
 
-                    // If hardware frame (D3D11VA = 171/174 or DXVA2 = 53)
-                    if (pixFmt == _currentHwPixelFormat || pixFmt is 171 or 174 or 53)
+                    // If hardware frame (Windows D3D11VA = 171/174, DXVA2 = 53; Linux VAAPI = _currentHwPixelFormat)
+                    if (pixFmt == _currentHwPixelFormat ||
+                        (OperatingSystem.IsWindows() && pixFmt is 171 or 174 or 53))
                     {
-                        // Path A: Presenter supports direct D3D11Texture (GpuComposition / NativeSurface)
-                        if (CanOutputD3D11Texture && _frameClone is not null && width > 0 && height > 0 && data0 != IntPtr.Zero)
+                        // Path A1: Windows presenter supports direct D3D11Texture (GpuComposition / NativeSurface)
+                        if (OperatingSystem.IsWindows() &&
+                            CanOutputD3D11Texture &&
+                            _frameClone is not null &&
+                            width > 0 &&
+                            height > 0 &&
+                            data0 != IntPtr.Zero)
                         {
                             if (Interlocked.Exchange(ref _singleSnapshotRequested, 0) != 0)
                             {
@@ -349,6 +374,18 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
                                 _frameUnref!(_frame);
                                 return true;
                             }
+                        }
+
+                        // Path A2: Linux presenter supports zero-copy DRM PRIME DMA-BUF (GpuComposition / NativeSurface)
+                        if (OperatingSystem.IsLinux() &&
+                            CanOutputDmaBuf &&
+                            width > 0 &&
+                            height > 0 &&
+                            TryExportLinuxDmaBufFrame(width, height, out var dmaBufLease))
+                        {
+                            decodedFrame = dmaBufLease;
+                            _frameUnref!(_frame);
+                            return true;
                         }
 
                         // Path B: Presenter wants CPU memory (SoftwareBitmap), try transfer or fallback to software decoding
@@ -668,12 +705,81 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         }
     }
 
+    private bool TryExportLinuxDmaBufFrame(
+        int width,
+        int height,
+        out WebRtcMediaFrameLease? lease)
+    {
+        lease = null;
+        if (_hwFrameMap is null || _getPixFmt is null)
+        {
+            return false;
+        }
+
+        if (Interlocked.Exchange(ref _singleSnapshotRequested, 0) != 0)
+        {
+            TryCaptureOneShotHardwareSnapshot(width, height);
+        }
+
+        var drmPrimeFormat = _drmPrimePixelFormat;
+        if (drmPrimeFormat < 0)
+        {
+            drmPrimeFormat = _getPixFmt("drm_prime");
+            if (drmPrimeFormat < 0)
+            {
+                return false;
+            }
+
+            _drmPrimePixelFormat = drmPrimeFormat;
+        }
+
+        var drmFrame = _frameAlloc!();
+        if (drmFrame == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            // AVFrame.format offset = 116 on 64-bit FFmpeg 7/8/9; AV_HWFRAME_MAP_READ = 1.
+            Marshal.WriteInt32(drmFrame, 116, drmPrimeFormat);
+            if (_hwFrameMap(drmFrame, _frame, 1) < 0)
+            {
+                _frameFree!(ref drmFrame);
+                return false;
+            }
+
+            _frameCopyProps?.Invoke(drmFrame, _frame);
+            var descriptorPointer = Marshal.ReadIntPtr(drmFrame, 0);
+            var dmaBuf = WebRtcDmaBufDescriptorReader.Read(descriptorPointer);
+            var exportedLease = new WebRtcMediaFrameLease(drmFrame, ReleaseClonedFrameAction);
+            exportedLease.ResetDmaBuf(width, height, dmaBuf);
+            lease = exportedLease;
+            return true;
+        }
+        catch
+        {
+            if (drmFrame != IntPtr.Zero)
+            {
+                _frameFree!(ref drmFrame);
+            }
+
+            return false;
+        }
+    }
+
     private bool EnsureCodecContext(VideoCodecsEnum codec)
     {
-        if (DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired && !OperatingSystem.IsWindows())
+        var isWindows = OperatingSystem.IsWindows();
+        var isLinux = OperatingSystem.IsLinux();
+        if (DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired && !isWindows && !isLinux)
         {
-            throw new NotSupportedException("WebRTC hardware decoding is currently supported only on Windows.");
+            throw new NotSupportedException("WebRTC hardware decoding is currently supported only on Windows and Linux.");
         }
+
+        var backendDisplayName = isWindows ? "D3D11VA" : "VAAPI";
+        var backendDeviceTypeName = isWindows ? "d3d11va" : "vaapi";
+        var fallbackDeviceType = isWindows ? 7 : 3;
 
         if (_codecContext != IntPtr.Zero && _currentCodec == codec)
         {
@@ -729,9 +835,9 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
 
             IsHardwareAccelerated = false;
 
-            // Configure D3D11VA hardware acceleration on Windows if requested
+            // Configure platform hardware acceleration (Windows D3D11VA / Linux VAAPI) if requested
             if (DecodingPolicy != MediaVideoDecodingPolicy.SoftwareOnly &&
-                OperatingSystem.IsWindows() &&
+                (isWindows || isLinux) &&
                 _hwDeviceCtxCreate is not null &&
                 _codecGetHwConfig is not null &&
                 _bufferRef is not null &&
@@ -739,34 +845,37 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             {
                 try
                 {
-                    var devType = _hwDeviceFindTypeByName?.Invoke("d3d11va") ?? 7;
-                    var hwPixFmt = FindHardwarePixelFormat(pCodec, devType);
+                    var devType = _hwDeviceFindTypeByName?.Invoke(backendDeviceTypeName) ?? fallbackDeviceType;
+                    var hwPixFmt = devType >= 0 ? FindHardwarePixelFormat(pCodec, devType) : -1;
                     if (hwPixFmt >= 0)
                     {
-                        var activeHwDevice = AcquireHardwareDeviceLocked(devType, useSharedHardwareDevice);
+                        var activeHwDevice = AcquireHardwareDeviceLocked(backendDeviceTypeName, devType, useSharedHardwareDevice);
                         if (activeHwDevice != IntPtr.Zero)
                         {
                             var devRef = _bufferRef(activeHwDevice);
                             if (devRef != IntPtr.Zero)
                             {
                                 _currentHwPixelFormat = hwPixFmt;
+                                _activeHardwareBackendName = backendDisplayName;
                                 _wasAdaptivePoolTrimmed = false;
                                 _allocatedHardwarePoolSize = 0;
                                 _shaderResourceBindEnabled = false;
+                                var wantDirectHwFrames = isWindows ? CanOutputD3D11Texture : CanOutputDmaBuf;
                                 HardwareFormats[ctx] = new HardwareFormatState(
                                     this,
                                     activeHwDevice,
                                     _currentHwPixelFormat,
+                                    isD3D11Va: isWindows,
                                     HardwareMemoryProfile,
                                     extraHardwareFrames,
                                     allowAdaptiveTrim: !_adaptiveDpbDisabled,
-                                    wantShaderResourceBind: CanOutputD3D11Texture);
+                                    wantShaderResourceBind: isWindows && CanOutputD3D11Texture);
                                 _getFormatPointer = Marshal.GetFunctionPointerForDelegate(GetFormatHandler);
 
                                 // FFmpeg 7/8/9 x64: offset 192 = get_format, offset 560 = hw_device_ctx
                                 Marshal.WriteIntPtr(ctx, 192, _getFormatPointer);
                                 Marshal.WriteIntPtr(ctx, 560, devRef);
-                                if (CanOutputD3D11Texture && extraHardwareFrames > 0)
+                                if (wantDirectHwFrames && extraHardwareFrames > 0)
                                 {
                                     _optSetInt?.Invoke(ctx, "extra_hw_frames", extraHardwareFrames, 0);
                                 }
@@ -784,7 +893,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             if (!IsHardwareAccelerated && DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired)
             {
                 FreeCodecContext(ref ctx);
-                throw new InvalidOperationException("Hardware decoding (D3D11VA) is required by policy, but failed to initialize.");
+                throw new InvalidOperationException($"Hardware decoding ({backendDisplayName}) is required by policy, but failed to initialize.");
             }
 
             if (!IsHardwareAccelerated)
@@ -854,7 +963,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         };
     }
 
-    private IntPtr AcquireHardwareDeviceLocked(int devType, bool useShared)
+    private IntPtr AcquireHardwareDeviceLocked(string backendKey, int devType, bool useShared)
     {
         if (useShared)
         {
@@ -872,7 +981,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             _sharedHwDeviceLease?.Dispose();
             _sharedHwDeviceLease = null;
             if (SharedWebRtcHardwareDevicePool.Shared.TryAcquire(
-                    "d3d11va",
+                    backendKey,
                     (out IntPtr created) =>
                     {
                         created = IntPtr.Zero;
@@ -1046,18 +1155,19 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             ? Marshal.ReadInt32(codecContext, Marshal.ReadInt32(hasBOpt, optionOffsetField))
             : 0;
 
+        var wantShaderResourceBind = state.IsD3D11Va && state.WantShaderResourceBind;
         if (TryAllocateAndAttachFramesContext(
                 codecContext,
                 state,
                 expectedHwFramesOffset,
                 codecRefs,
                 hasBFrames,
-                addShaderResourceBind: state.WantShaderResourceBind))
+                addShaderResourceBind: wantShaderResourceBind))
         {
             return;
         }
 
-        if (state.WantShaderResourceBind)
+        if (wantShaderResourceBind)
         {
             _ = TryAllocateAndAttachFramesContext(
                 codecContext,
@@ -1211,6 +1321,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         FfmpegWebRtcVideoDecoder owner,
         IntPtr activeDeviceContext,
         int hardwarePixelFormat,
+        bool isD3D11Va,
         MediaHardwareMemoryProfile memoryProfile,
         int extraHardwareFrames,
         bool allowAdaptiveTrim,
@@ -1219,6 +1330,7 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         public readonly FfmpegWebRtcVideoDecoder Owner = owner;
         public readonly IntPtr ActiveDeviceContext = activeDeviceContext;
         public readonly int HardwarePixelFormat = hardwarePixelFormat;
+        public readonly bool IsD3D11Va = isD3D11Va;
         public readonly MediaHardwareMemoryProfile MemoryProfile = memoryProfile;
         public readonly int ExtraHardwareFrames = extraHardwareFrames;
         public readonly bool AllowAdaptiveTrim = allowAdaptiveTrim;
@@ -1332,17 +1444,10 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         try
         {
             var avutilNames = new[] { "avutil-61", "avutil-60", "avutil-59", "avutil-58", "avutil-57", "avutil", "libavutil.so.61", "libavutil.so.60", "libavutil.so.59", "libavutil.so.58", "libavutil.so", "libavutil_neon.so" };
+            var swresampleNames = new[] { "swresample-7", "swresample-6", "swresample-5", "swresample-4", "swresample", "libswresample.so.7", "libswresample.so.6", "libswresample.so.5", "libswresample.so.4", "libswresample.so", "libswresample_neon.so" };
             var avcodecNames = new[] { "avcodec-63", "avcodec-62", "avcodec-61", "avcodec-60", "avcodec-59", "avcodec", "libavcodec.so.63", "libavcodec.so.62", "libavcodec.so.61", "libavcodec.so.60", "libavcodec.so", "libavcodec_neon.so" };
 
-            var searchDirs = new List<string>
-            {
-                AppContext.BaseDirectory,
-                Path.Combine(AppContext.BaseDirectory, "runtimes", RuntimeCompat.RuntimeIdentifier, "native"),
-                Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native"),
-                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\native\artifacts\runtimes\win-x64\native")),
-                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\native\artifacts\runtimes\win-x64\native"))
-            };
-            if (_nativeLibraryDirectory is not null) searchDirs.Insert(0, _nativeLibraryDirectory);
+            var searchDirs = BuildNativeSearchDirectories();
 
             // Some Android FFmpeg builds reference libandroid symbols from avutil
             // without declaring libandroid as a direct dependency. Loading avcodec
@@ -1377,6 +1482,25 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             if (_avUtilHandle == IntPtr.Zero)
             {
                 return false;
+            }
+
+            // 1.5 Preload swresample before avcodec so Linux dlopen can resolve libavcodec's
+            // NEEDED dependency on libswresample without requiring runtimes/<rid>/native in LD_LIBRARY_PATH.
+            foreach (var name in swresampleNames)
+            {
+                foreach (var dir in searchDirs)
+                {
+                    var file = Path.Combine(dir, OperatingSystem.IsWindows() ? $"{name}.dll" : name);
+                    if (File.Exists(file) && NativeLibrary.TryLoad(file, out _swResampleHandle))
+                    {
+                        break;
+                    }
+                }
+
+                if (_swResampleHandle != IntPtr.Zero || NativeLibrary.TryLoad(name, typeof(FfmpegWebRtcVideoDecoder).Assembly, null, out _swResampleHandle))
+                {
+                    break;
+                }
             }
 
             // 2. Try load avcodec
@@ -1464,6 +1588,18 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
             {
                 _hwFrameTransferData = Marshal.GetDelegateForFunctionPointer<AvHwFrameTransferData>(pTransfer);
             }
+            if (NativeLibrary.TryGetExport(_avUtilHandle, "av_hwframe_map", out var pHwFrameMap))
+            {
+                _hwFrameMap = Marshal.GetDelegateForFunctionPointer<AvHwFrameMap>(pHwFrameMap);
+            }
+            if (NativeLibrary.TryGetExport(_avUtilHandle, "av_get_pix_fmt", out var pGetPixFmt))
+            {
+                _getPixFmt = Marshal.GetDelegateForFunctionPointer<AvGetPixFmt>(pGetPixFmt);
+            }
+            if (NativeLibrary.TryGetExport(_avUtilHandle, "av_frame_copy_props", out var pCopyProps))
+            {
+                _frameCopyProps = Marshal.GetDelegateForFunctionPointer<AvFrameCopyProps>(pCopyProps);
+            }
             if (NativeLibrary.TryGetExport(_avUtilHandle, "av_hwframe_ctx_init", out var pHwFrameInit))
             {
                 _hwFrameCtxInit = Marshal.GetDelegateForFunctionPointer<AvHwFrameCtxInit>(pHwFrameInit);
@@ -1550,6 +1686,15 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int AvHwFrameTransferData(IntPtr dst, IntPtr src, int flags);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int AvHwFrameMap(IntPtr dst, IntPtr src, int flags);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int AvGetPixFmt([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int AvFrameCopyProps(IntPtr dst, IntPtr src);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int AvCodecGetHwFramesParameters(

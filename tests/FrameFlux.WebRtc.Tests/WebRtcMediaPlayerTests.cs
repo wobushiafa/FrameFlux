@@ -1065,7 +1065,7 @@ public sealed class WebRtcMediaPlayerTests
 
         var method = decoder.GetType().GetMethod("EnsureCodecContext", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         Assert.NotNull(method);
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
         {
             var failure = Assert.Throws<System.Reflection.TargetInvocationException>(() =>
                 method.Invoke(decoder, new object[] { VideoCodecsEnum.H265 }));
