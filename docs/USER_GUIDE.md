@@ -42,7 +42,7 @@ FrameFlux 托管包采用 **MIT** 许可；原生 FFmpeg 二进制资产包（`F
 | **Avalonia Desktop（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（D3D11 合成）+ `FrameFlux.FFmpeg.NativeAssets.Windows` |
 | **Avalonia Desktop（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（EGL / DMA-BUF）+ `FrameFlux.FFmpeg.NativeAssets.Linux`（含 `linux-x64` / `linux-arm64` / `linux-x86` / `linux-arm`） |
 | **Avalonia Android（API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（自动引入/注册 `FrameFlux.FFmpeg.Android` MediaCodec 零拷贝）+ `FrameFlux.FFmpeg.NativeAssets.Android`（含 `arm64-v8a` / `x86_64` / `armeabi-v7a` NEON / `x86`） |
-| **AwAUI（Windows / Linux / Android，.NET 10）** | `FrameFlux.AwAUI`（内置三端硬件呈现与浮层支持） | 按平台选 `FFmpeg` / `WebRtc` / `Capture` | 对应平台的 `FrameFlux.FFmpeg.NativeAssets.*`（其中 `linux-x64` 为 glibc 2.17 基线） |
+| **AwAUI（Windows / Linux / Android，.NET 10）** | `FrameFlux.AwAUI`（内置三端硬件呈现与浮层支持） | 按平台选 `FFmpeg` / `WebRtc` / `Capture` | 对应平台的 `FrameFlux.FFmpeg.NativeAssets.*`（全部 4 个 Linux 架构均为 glibc 2.17 基线） |
 | **无 UI 后台 / 服务 / CLI** | `FrameFlux.Abstractions`（引擎包已传递引用） | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 对应平台的 `FrameFlux.FFmpeg.NativeAssets.*`（仅需本地采集时无需 FFmpeg 原生包） |
 | **`.NET Standard 2.1` 共享类库** | `FrameFlux.Abstractions` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 由最终宿主应用引用平台渲染包与原生资产包 |
 

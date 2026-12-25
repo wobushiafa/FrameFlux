@@ -25,25 +25,25 @@ python eng/verify-packages.py artifacts/packages/managed --mode managed
 
 ```powershell
 ./eng/prepare-native-sources.ps1
-dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Windows/FrameFlux.FFmpeg.NativeAssets.Windows.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1.1
-dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Linux/FrameFlux.FFmpeg.NativeAssets.Linux.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1.1
-dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Android/FrameFlux.FFmpeg.NativeAssets.Android.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1.1
+dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Windows/FrameFlux.FFmpeg.NativeAssets.Windows.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1.2
+dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Linux/FrameFlux.FFmpeg.NativeAssets.Linux.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1.2
+dotnet pack src/FrameFlux.FFmpeg.NativeAssets.Android/FrameFlux.FFmpeg.NativeAssets.Android.csproj -c Release -o artifacts/packages/native -p:Version=9.0.1.2
 python eng/verify-packages.py artifacts/packages/native --mode native
 ```
 
-- `eng/verify-packages.py` 支持 `--mode managed`（13 托管 + 13 符号包）、`--mode native`（3 原生包：源码 SHA-256、PE/ELF 架构、`linux-x64` glibc <= 2.17 / 其余 Linux glibc <= 2.35、Android 64 位 16 KB 页对齐）与 `--mode all`（全部 16 包）。
+- `eng/verify-packages.py` 支持 `--mode managed`（13 托管 + 13 符号包）、`--mode native`（3 原生包：源码 SHA-256、PE/ELF 架构、全部 4 个 Linux 架构 glibc <= 2.17、Android 64 位 16 KB 页对齐）与 `--mode all`（全部 16 包）。
 - 示例项目（`examples/*`）绝不可被打包为 NuGet 包。
 
 ## 原生运行时支持范围
 
 - **Windows**：`x64`、`x86`、`ARM64`，FFmpeg 9.0.1，启用 D3D11VA/DXVA2 与 Schannel，静态链接 MinGW/llvm-mingw 运行时。
-- **Linux**：`x64`（最高依赖 **glibc 2.17**，Ubuntu 16.04/18.04+ 兼容，另需宿主机提供 `libva.so.2`、`libva-drm.so.2`、`libdrm.so.2` 与 `libgnutls.so.30`）、`x86`（glibc 2.35+，`libva` / `libva-drm` / `libdrm` / GnuTLS）、`ARM64` 与 `ARM32`（`armhf`，glibc 2.35+ 纯软件解码构建）。
+- **Linux**：`x64`、`ARM64`、`x86`、`ARM32`（`armhf`）全部 4 个架构均最高仅依赖 **glibc 2.17**（Ubuntu 16.04/18.04+、Debian 9/10+、老版国产 Linux 均兼容）；其中 `x64`/`x86` 另需宿主机提供 `libva.so.2`、`libva-drm.so.2`、`libdrm.so.2` 与 `libgnutls.so.30`，`ARM64`/`ARM32` 为纯软件解码构建（无外部硬件加速与 TLS 依赖）。
 - **Android**：`arm64-v8a` 与 `x86_64`（API 24+，16 KB 页对齐），以及 `armeabi-v7a` NEON 与 `x86`（API 24+，4 KB 对齐），启用静态链接 OpenSSL 3.5.7（Apache 2.0）与 Android 系统 `libz.so`（支持 HTTPS / TLS / HLS / RTSPS）；排除非 NEON `armv7a`、`libc++_shared.so`、`avdevice` 与 FFmpegKit 封装库。
 
 ## 正式发布触发方式（`.github/workflows/publish-nuget.yml`）
 
 1. **常规托管版本发布**：同步更新 `Directory.Build.props` 与 `CHANGELOG.md`，提交并推送 `main`，再推送 `v<version>` 标签（例如 `v0.4.0`）——工作流仅打包校验并发布 **13 个托管包 + 13 个符号包**（跳过 LFS 拉取与原生源码下载）。
-2. **原生资产独立发布**：推送 `ffmpeg-v<version>` 标签（例如 `ffmpeg-v9.0.1.1`）——工作流拉取 Git LFS、准备源码归档，并仅打包校验与发布 **3 个原生 FFmpeg 包**。
+2. **原生资产独立发布**：推送 `ffmpeg-v<version>` 标签（例如 `ffmpeg-v9.0.1.2`）——工作流拉取 Git LFS、准备源码归档，并仅打包校验与发布 **3 个原生 FFmpeg 包**。
 3. **手动触发**：在 GitHub Actions 的 `workflow_dispatch` 中可手动填写 `version` 并选择 `scope`（`managed` / `native` / `all`）。
 
 流水线通过 NuGet Trusted Publishing 自动认证上传；发布完成后请确认 Actions 成功并在 NuGet.org 核对对应包版本。

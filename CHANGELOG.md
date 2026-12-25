@@ -2,6 +2,17 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [原生资产 ffmpeg-v9.0.1.2] - 2026-12-25（仅原生包独立发布，托管包保持 `0.4.0`）
+
+### 变更
+
+- **Linux 全架构（`ARM64` / `ARM32` / `x86` / `x64`）统一降级至 GLIBC 2.17 基线（`FrameFlux.FFmpeg.NativeAssets.Linux` `9.0.1.2`）**：
+  - 使用 Ubuntu 16.04（glibc 2.23 sysroot + GNU binutils 2.26.1）与 Clang 10.0.0 交叉重编 `linux-arm64`、`linux-arm`（ARMv7-A `armhf`）与 `linux-x86`（i386）全部 18 个 FFmpeg 9.0.1 共享库：
+    - **`linux-arm64`**：全部 6 个库最高 GLIBC 符号版本由 `2.35` 降至 **`2.17`**（AArch64 Linux 最低原始基线），纯软件解码（启用运行时 NEON 检测），无外部硬件或 TLS 依赖；
+    - **`linux-arm`（`armhf`）**：最高 GLIBC 由 `2.35` 降至 **`2.17`**（`libavutil` 为 `2.17`，其余 5 库为 `2.7`/`2.4`），保持 ARMv7-A 硬浮点 ABI 与运行时 VFP/NEON/Thumb-2 检测，无外部依赖；
+    - **`linux-x86`（i386）**：最高 GLIBC 由 `2.35` 降至 **`2.17`**（`libavutil` 为 `2.17`，其余 5 库为 `2.7`/`2.1`），保留 32 位 VAAPI（`libva.so.2` / `libva-drm.so.2`）、`libdrm.so.2` 与 GnuTLS 3.4+（`libgnutls.so.30`）。
+  - 在 `eng/verify-packages.py` 中将全部 4 个 Linux 架构的 GLIBC 回归校验上限统一收紧至 **`<= 2.17`**，并同步更新 `native/build/*` 构建记录与文档。
+
 ## [0.4.0] - 2026-12-25（配套原生包 `ffmpeg-v9.0.1.1`）
 
 ### 新增

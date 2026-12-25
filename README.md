@@ -87,17 +87,17 @@ flowchart LR
 
 ## 📦 包选型与架构
 
-> **版本解耦策略**：13 个托管包随框架版本同步发布（当前 **`0.4.0`**，MIT 许可）；3 个可选原生 FFmpeg 资产包（`FrameFlux.FFmpeg.NativeAssets.*`，当前 **`9.0.1.1`**，FFmpeg 9.0.1，LGPL-3.0-or-later，其中 `linux-x64` 已降至 GLIBC 2.17 基线）仅在原生二进制升级或新增架构时独立发布，升级托管包无需重复下载原生库。
+> **版本解耦策略**：13 个托管包随框架版本同步发布（当前 **`0.4.0`**，MIT 许可）；3 个可选原生 FFmpeg 资产包（`FrameFlux.FFmpeg.NativeAssets.*`，当前 **`9.0.1.2`**，FFmpeg 9.0.1，LGPL-3.0-or-later，全部 4 个 Linux 架构均已统一降至 GLIBC 2.17 基线）仅在原生二进制升级或新增架构时独立发布，升级托管包无需重复下载原生库。
 
 ### 按目标平台快速选包
 
 | 目标平台 | UI / 契约包（`0.4.0`） | 按需选择引擎包（`0.4.0`） | 平台渲染与原生 FFmpeg 包 |
 | --- | --- | --- | --- |
-| **WPF（Windows）** | `FrameFlux.Wpf` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | `FrameFlux.FFmpeg.NativeAssets.Windows`（`9.0.1.1`） |
-| **Avalonia（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（`0.4.0`）+ `NativeAssets.Windows`（`9.0.1.1`） |
-| **Avalonia（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（`0.4.0`）+ `NativeAssets.Linux`（`9.0.1.1`） |
-| **Avalonia（Android API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（`0.4.0`）+ `NativeAssets.Android`（`9.0.1.1`） |
-| **AwAUI（Windows / Linux / Android，.NET 10）** | `FrameFlux.AwAUI`（内置三端渲染） | 按平台选 `FFmpeg` / `WebRtc` / `Capture` | 对应平台 `NativeAssets.*`（`9.0.1.1`） |
+| **WPF（Windows）** | `FrameFlux.Wpf` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | `FrameFlux.FFmpeg.NativeAssets.Windows`（`9.0.1.2`） |
+| **Avalonia（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（`0.4.0`）+ `NativeAssets.Windows`（`9.0.1.2`） |
+| **Avalonia（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（`0.4.0`）+ `NativeAssets.Linux`（`9.0.1.2`） |
+| **Avalonia（Android API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（`0.4.0`）+ `NativeAssets.Android`（`9.0.1.2`） |
+| **AwAUI（Windows / Linux / Android，.NET 10）** | `FrameFlux.AwAUI`（内置三端渲染） | 按平台选 `FFmpeg` / `WebRtc` / `Capture` | 对应平台 `NativeAssets.*`（`9.0.1.2`） |
 | **无 UI 后台 / 服务 / CLI** | `FrameFlux.Abstractions` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 按需引用对应平台 `NativeAssets.*`（仅用本地采集时无需 FFmpeg 包） |
 
 <details>
@@ -118,7 +118,7 @@ flowchart LR
 | `src/FrameFlux.Avalonia.Linux` | `FrameFlux.Avalonia.Linux` | Avalonia Linux EGL / VAAPI DMA-BUF 与 X11 原生后端。 |
 | `src/FrameFlux.Avalonia.Android` | `FrameFlux.Avalonia.Android` | Avalonia Android MediaCodec / SurfaceTexture OES 零拷贝后端。 |
 | `src/FrameFlux.AwAUI` | `FrameFlux.AwAUI` | AwAUI 跨平台媒体控件 `MediaView` 与全平台硬件渲染后端（Windows D3D11、Linux DMA-BUF/X11 单窗口内联浮层、Android HardwareBuffer/SurfaceView，`net10.0` / `net10.0-android`）。 |
-| `src/FrameFlux.FFmpeg.NativeAssets.*` | `Windows` / `Linux` / `Android` | 覆盖 11 个 RID 的 FFmpeg 9.0.1 原生共享库（独立版本 `9.0.1.1` 发布，LGPL-3.0-or-later；`linux-x64` 为 GLIBC 2.17 基线）。 |
+| `src/FrameFlux.FFmpeg.NativeAssets.*` | `Windows` / `Linux` / `Android` | 覆盖 11 个 RID 的 FFmpeg 9.0.1 原生共享库（独立版本 `9.0.1.2` 发布，LGPL-3.0-or-later；全部 4 个 Linux 架构均为 GLIBC 2.17 基线）。 |
 
 </details>
 
@@ -132,7 +132,7 @@ flowchart LR
 <!-- .csproj -->
 <PackageReference Include="FrameFlux.Wpf" Version="0.4.0" />
 <PackageReference Include="FrameFlux.FFmpeg" Version="0.4.0" />
-<PackageReference Include="FrameFlux.FFmpeg.NativeAssets.Windows" Version="9.0.1.1" />
+<PackageReference Include="FrameFlux.FFmpeg.NativeAssets.Windows" Version="9.0.1.2" />
 ```
 
 ```xml

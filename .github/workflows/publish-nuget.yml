@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Package version (for example, 0.4.0 for managed or 9.0.1.1 for native)
+        description: Package version (for example, 0.4.0 for managed or 9.0.1.2 for native)
         required: true
         type: string
       scope:

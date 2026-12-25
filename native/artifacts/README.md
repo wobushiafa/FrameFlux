@@ -41,7 +41,7 @@ native/artifacts/runtimes/
     libswscale_neon.so
 ```
 
-同一运行时目录下的全部文件必须架构一致且来自同一套 **FFmpeg 9.0.1** 构建。Android 包中的 64 位架构（`arm64-v8a`、`x86_64`）须满足 16 KB ELF LOAD 对齐，32 位架构（`armeabi-v7a` NEON、`x86`）采用标准 4 KB 对齐；不包含 FFmpegKit 封装库、`avdevice` 与 `libc++_shared.so`。Linux x64 包最高依赖 glibc 2.17（Ubuntu 16.04 基线，运行时另需 `libva.so.2` / `libva-drm.so.2` / `libdrm.so.2` / `libgnutls.so.30`），其余 Linux 架构目前仍为 glibc 2.35 基线。各原生包均随包附带对应源码与构建记录。
+同一运行时目录下的全部文件必须架构一致且来自同一套 **FFmpeg 9.0.1** 构建。Android 包中的 64 位架构（`arm64-v8a`、`x86_64`）须满足 16 KB ELF LOAD 对齐，32 位架构（`armeabi-v7a` NEON、`x86`）采用标准 4 KB 对齐；不包含 FFmpegKit 封装库、`avdevice` 与 `libc++_shared.so`。全部 4 个 Linux 架构（`linux-x64`、`linux-arm64`、`linux-x86`、`linux-arm`）均最高仅依赖 **glibc 2.17**（Ubuntu 16.04 基线，其中 `x64`/`x86` 运行时另需 `libva.so.2` / `libva-drm.so.2` / `libdrm.so.2` / `libgnutls.so.30`，`arm64`/`arm` 无外部硬件加速与 TLS 依赖）。各原生包均随包附带对应源码与构建记录。
 
 示例项目已默认设置 `FrameFluxCopyNativeAssets=true`，会自动复制当前宿主 RID 的原生库；其他本地项目也可按需开启或显式指定 RID：
 

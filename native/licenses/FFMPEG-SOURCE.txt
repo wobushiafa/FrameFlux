@@ -13,13 +13,14 @@ commit 81d13c49649f0714dd41fb56bb246398b6584085, under Apache 2.0.
 The statically linked OpenSSL component uses arthenica/openssl tag openssl-3.5.7
 under the Apache License 2.0 (OPENSSL-LICENSE.txt).
 Linux ARM64 build: FFmpeg source tag n9.0.1 (commit bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa),
-cross-compiled with aarch64-linux-gnu GCC 15 and the Debian
-libc6-arm64-cross/libc6-dev-arm64-cross 2.36-8cross1 sysroot.
-Configuration: --target-os=linux --arch=aarch64 --enable-cross-compile
---cross-prefix=aarch64-linux-gnu- --enable-shared --disable-static --enable-version3
---disable-programs --disable-doc --disable-debug --disable-autodetect.
-This ARM64 build uses FFmpeg's software decoders and has no VAAPI or platform-specific
-hardware acceleration enabled.
+cross-compiled on Ubuntu 16.04 with Clang 10.0.0, GNU binutils-aarch64-linux-gnu 2.26.1,
+and Ubuntu 16.04 libc6-dev-arm64-cross 2.23-0ubuntu3cross1 sysroot (highest required glibc
+symbol version is 2.17).
+Configuration: --target-os=linux --arch=aarch64 --enable-cross-compile --host-cc=clang
+--enable-shared --disable-static --enable-version3 --disable-programs --disable-doc
+--disable-debug --disable-avdevice --disable-autodetect --enable-pthreads --enable-network.
+This ARM64 build uses FFmpeg's software decoders with runtime NEON/CPU detection and has
+no VAAPI or external TLS library dependencies (glibc 2.17+).
 The Android builder has local changes recorded in FFMPEG-KIT-NEXT-LOCAL.patch. Apply with git apply --unidiff-zero.
 The included FFmpeg libraries are LGPLv3. FFmpegKitNext uses --enable-version3 and does not enable --enable-gpl by default.
 Every native package includes the corresponding FFmpeg source archive under source.
@@ -43,22 +44,29 @@ Configuration: --prefix=/out --target-os=linux --arch=x86_64 --cc=clang --cxx=cl
 Target systems supply libva.so.2 (2.x), libva-drm.so.2, libdrm.so.2, GnuTLS 3.4+ (libgnutls.so.30) and glibc 2.17+.
 
 Linux x86 build: FFmpeg n9.0.1 directly from the included source archive,
-without FFmpegKit. Ubuntu 22.04, GCC 11.4 multilib (-m32), NASM 2.15.05, glibc baseline 2.35.
+without FFmpegKit. Ubuntu 16.04 (i386 glibc 2.23 sysroot; highest required glibc
+symbol version is 2.17), Clang 10.0.0 (--target=i686-linux-gnu -m32), GNU ld.bfd 2.26.1,
+NASM 2.16.03, linked against 32-bit libva 2.14.0 (libva.so.2 / libva-drm.so.2),
+libdrm 2.4.91, and GnuTLS 3.4.10 (GNUTLS_3_4).
 Build recipe and records: source-build/linux-x86 (native/build/linux-x86 in the repository).
-Configuration: --prefix=/out --target-os=linux --arch=x86 --extra-cflags=-m32 --extra-ldflags=-m32
+Configuration: --prefix=/out --target-os=linux --arch=x86 --enable-cross-compile
+--host-cc=clang --extra-cflags=-DGNUTLS_PK_ECDSA=GNUTLS_PK_EC
 --enable-shared --disable-static --enable-version3 --disable-programs --disable-doc
 --disable-debug --disable-avdevice --disable-autodetect --enable-pthreads
 --enable-network --enable-vaapi --enable-libdrm --enable-gnutls.
-Target 32-bit x86 systems supply libva 2.14+, libva-drm, libdrm, GnuTLS 3.7.3+ and glibc 2.35+.
+Target 32-bit x86 systems supply libva.so.2 (2.x), libva-drm.so.2, libdrm.so.2, GnuTLS 3.4+ (libgnutls.so.30) and glibc 2.17+.
 
 Linux ARM32 (armhf) build: FFmpeg n9.0.1 directly from the included source archive,
-without FFmpegKit. Ubuntu 22.04, arm-linux-gnueabihf GCC 11.4, glibc baseline 2.35.
+without FFmpegKit. Ubuntu 16.04 (armhf glibc 2.23 sysroot: libc6-dev-armhf-cross
+2.23-0ubuntu3cross1; highest required glibc symbol version is 2.17), Clang 10.0.0
+(--target=arm-linux-gnueabihf -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard),
+GNU binutils-arm-linux-gnueabihf 2.26.1.
 Build recipe and records: source-build/linux-arm (native/build/linux-arm in the repository).
 Configuration: --prefix=/out --target-os=linux --arch=arm --enable-cross-compile
---cross-prefix=arm-linux-gnueabihf- --enable-shared --disable-static --enable-version3
+--host-cc=clang --enable-shared --disable-static --enable-version3
 --disable-programs --disable-doc --disable-debug --disable-avdevice
 --disable-autodetect --enable-pthreads --enable-network.
-Software-decoding build with runtime ARM VFP/NEON/Thumb CPU detection and glibc 2.35+.
+Software-decoding build with ARMv7-A hard-float ABI, runtime ARM VFP/NEON/Thumb CPU detection and glibc 2.17+.
 
 No --enable-gpl or --enable-nonfree is used; external Linux runtimes are dynamically
 linked system dependencies and are not redistributed inside the NuGet package.

@@ -19,16 +19,15 @@ not mean these builds enable FFmpeg's GPL-only components.
   Clang (ARM64), D3D11VA/DXVA2 and Schannel, with runtimes linked statically.
   MinGW-w64 and llvm-mingw notices are included. FFmpegKit and external codecs
   are not bundled.
-- Linux x64: Ubuntu 16.04 (glibc 2.23 environment; highest required glibc
-  symbol version is 2.17), Clang 10.0.0 + ld.lld, NASM 2.16.03, VAAPI
-  (libva 2.14 / libva.so.2, libva-drm.so.2), libdrm 2.4.91 and GnuTLS 3.4.10
+- Linux x64/x86: Ubuntu 16.04 (glibc 2.23 sysroot; highest required glibc
+  symbol version is 2.17), Clang 10.0.0, NASM 2.16.03, VAAPI (libva 2.14 /
+  libva.so.2, libva-drm.so.2), libdrm 2.4.91 and GnuTLS 3.4.10
   (libgnutls.so.30). libva, libva-drm, libdrm and GnuTLS are dynamic system
   dependencies.
-- Linux x86: Ubuntu 22.04, GCC 11.4, glibc 2.35 baseline, VAAPI, libdrm and
-  GnuTLS. libva, libva-drm, libdrm and GnuTLS are dynamic system dependencies.
-- Linux ARM64/ARM32 (`armhf`): software-decoding builds with highest required
-  glibc symbol version 2.35 (ARM64 using GCC 15 and Debian 2.36-8cross1 sysroot;
-  ARM32 using Ubuntu 22.04 `arm-linux-gnueabihf` GCC 11.4).
+- Linux ARM64/ARM32 (`armhf`): Ubuntu 16.04 cross sysroot (`libc6-dev-*-cross`
+  2.23, GNU binutils 2.26.1) with Clang 10.0.0; software-decoding builds with
+  highest required glibc symbol version 2.17 and no external hardware
+  acceleration or TLS library dependencies.
 - Android arm64/x64/arm/x86: NDK 27.3.13750724, API 24, FFmpegKitNext 9.0.0
   build scripts at commit 5e51b2da4c3593c0f2f9b49f53eeb497d93e39d3 with the
   included local patch, static OpenSSL 3.5.7 (`--enable-openssl`) and Android

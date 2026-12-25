@@ -71,7 +71,7 @@ var view = new MediaView
 ## Linux 运行环境要求
 
 - **运行时与窗口后端**：目标框架为 `.NET 10`；AwAUI 原生 Wayland 后端要求 `glibc >= 2.34`，较旧发行版或 WSLg 可通过 X11（`AWAUI_LINUX_BACKEND=x11`）运行。
-- **FFmpeg 原生库**：配套 `FrameFlux.FFmpeg.NativeAssets.Linux`（`9.0.1.1`）的 `linux-x64` 库最高仅依赖 `glibc 2.17`，运行时需宿主机提供 `libva.so.2`、`libva-drm.so.2`、`libdrm.so.2` 与 `libgnutls.so.30`（Ubuntu 18.04+ / Debian 10+ 开箱提供）。
+- **FFmpeg 原生库**：配套 `FrameFlux.FFmpeg.NativeAssets.Linux`（`9.0.1.2`）的全部 4 个 Linux 架构（`x64`/`arm64`/`x86`/`arm`）最高均仅依赖 `glibc 2.17`；其中 `x64`/`x86` 运行时需宿主机提供 `libva.so.2`、`libva-drm.so.2`、`libdrm.so.2` 与 `libgnutls.so.30`（Ubuntu 18.04+ / Debian 10+ 开箱提供），`arm64`/`arm` 无外部硬件或 TLS 依赖。
 - **GPU 呈现能力**：
   - `GpuComposition` 需具备真实 DRM GPU 且 Mesa EGL 支持 `EGL_MESA_image_dma_buf_export` 与 `EGL_EXT_image_dma_buf_import`（如物理 Intel / AMD GPU）；
   - `NativeSurface`（含透明内联浮层）仅需 X11 / XWayland 与 OpenGL ES 3.0，支持含 WSL2（Ubuntu 24.04 + D3D12 Mesa）在内的广泛桌面环境，不支持时自动优雅回退至 `SoftwareBitmap`。
