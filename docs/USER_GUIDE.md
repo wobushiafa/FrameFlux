@@ -1,6 +1,6 @@
 # FrameFlux 完整使用手册
 
-> 本文档面向希望全面了解与集成 **FrameFlux** 的 .NET 开发者，系统介绍框架的**全部核心能力、三大播放引擎（FFmpeg / WebRTC / 本地 USB 采集）、多引擎统一路由、多视图同源共享、全平台 UI 集成（WPF / Avalonia Desktop / Avalonia Android）、无界面后台处理与自定义扩展点**。
+> 本文档面向希望全面了解与集成 **FrameFlux** 的 .NET 开发者，系统介绍框架的**全部核心能力、三大播放引擎（FFmpeg / WebRTC / 本地 USB 采集）、多引擎统一路由、多视图同源共享、全平台 UI 集成（WPF / Avalonia / AwAUI）、无界面后台处理与自定义扩展点**。
 
 ## 目录
 
@@ -10,7 +10,7 @@
 4. [WebRTC 实时引擎（FrameFlux.WebRtc）](#4-webrtc-实时引擎framefluxwebrtc)
 5. [本地 USB 视频与音频采集（FrameFlux.Capture）](#5-本地-usb-视频与音频采集framefluxcapture)
 6. [多引擎统一路由与多视图同源共享](#6-多引擎统一路由与多视图同源共享)
-7. [UI 控件与平台渲染集成（WPF / Avalonia）](#7-ui-控件与平台渲染集成wpf--avalonia)
+7. [UI 控件与平台渲染集成（WPF / Avalonia / AwAUI）](#7-ui-控件与平台渲染集成wpf--avalonia--awaui)
 8. [无界面后台拉流、逐帧提取与自定义扩展](#8-无界面后台拉流逐帧提取与自定义扩展)
 9. [常见问题与排查清单](#9-常见问题与排查清单)
 
@@ -42,6 +42,7 @@ FrameFlux 托管包采用 **MIT** 许可；原生 FFmpeg 二进制资产包（`F
 | **Avalonia Desktop（Windows）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Windows`（D3D11 合成）+ `FrameFlux.FFmpeg.NativeAssets.Windows` |
 | **Avalonia Desktop（Linux）** | `FrameFlux.Avalonia` | 同上 | `FrameFlux.Avalonia.Linux`（EGL / DMA-BUF）+ `FrameFlux.FFmpeg.NativeAssets.Linux`（含 `linux-x64` / `linux-arm64` / `linux-x86` / `linux-arm`） |
 | **Avalonia Android（API 24+）** | `FrameFlux.Avalonia` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` | `FrameFlux.Avalonia.Android`（自动引入/注册 `FrameFlux.FFmpeg.Android` MediaCodec 零拷贝）+ `FrameFlux.FFmpeg.NativeAssets.Android`（含 `arm64-v8a` / `x86_64` / `armeabi-v7a` NEON / `x86`） |
+| **AwAUI（Windows / Linux / Android，.NET 10）** | `FrameFlux.AwAUI`（内置三端硬件呈现与浮层支持） | 按平台选 `FFmpeg` / `WebRtc` / `Capture` | 对应平台的 `FrameFlux.FFmpeg.NativeAssets.*`（其中 `linux-x64` 为 glibc 2.17 基线） |
 | **无 UI 后台 / 服务 / CLI** | `FrameFlux.Abstractions`（引擎包已传递引用） | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 对应平台的 `FrameFlux.FFmpeg.NativeAssets.*`（仅需本地采集时无需 FFmpeg 原生包） |
 | **`.NET Standard 2.1` 共享类库** | `FrameFlux.Abstractions` | `FrameFlux.FFmpeg` / `FrameFlux.WebRtc` / `FrameFlux.Capture` | 由最终宿主应用引用平台渲染包与原生资产包 |
 
@@ -320,7 +321,7 @@ player.RequestKeyFrame();
 
 ### 4.3 音视频解码说明
 
-- **视频**：协商 H.264 / H.265 / VP8 / VP9 / AV1 / JPEG，支持 `MediaVideoOptions.MaximumWidth` / `MaximumHeight` / `MaximumFrameRate` 约束。桌面端通过 `FfmpegWebRtcVideoDecoder` 动态加载 FFmpeg 解码（Windows 支持 D3D11VA 直出 `D3D11Texture`）；Android 端 H.264/H.265 默认优先使用 `MediaCodec` 硬件解码直出 Surface，其余编码自动回退至 FFmpeg 或自定义 `IWebRtcVideoDecoder`。
+- **视频**：协商 H.264 / H.265 / VP8 / VP9 / AV1 / JPEG，支持 `MediaVideoOptions.MaximumWidth` / `MaximumHeight` / `MaximumFrameRate` 约束。桌面端通过 `FfmpegWebRtcVideoDecoder` 动态加载 FFmpeg 解码（Windows 支持 D3D11VA 直出 `D3D11Texture`，Linux 支持 VAAPI 共享硬件设备池与 DRM PRIME DMA-BUF 直出，不可用时自动回退 CPU 软解）；Android 端 H.264/H.265 默认优先使用 `MediaCodec` 硬件解码直出 Surface，其余编码自动回退至 FFmpeg 或自定义 `IWebRtcVideoDecoder`。
 - **音频**：支持 **Opus**（通过 `FfmpegWebRtcOpusAudioDecoder` 复用已加载的 FFmpeg `libavcodec`，无 FFmpeg 时自动回退，或通过 `WebRtcPlayerOptions.AudioDecoder` 注入自定义 `IWebRtcAudioDecoder`）与零分配 `G711Decoder`（PCMA / PCMU），并支持 `MediaAudioOptions.GainDecibels`、`OutputDeviceId` 与 `BufferDuration`。默认输出分别为 Windows `waveOut`、Linux `ALSA`、Android `AudioTrack`，也可通过 `IWebRtcAudioOutput` 替换。
 - **自动重连与同源共享**：遵循 `MediaNetworkOptions.Reconnect` 进行指数退避断线重连（通过 `Diagnostics.Reconnect` 暴露状态），并支持 `MediaSessionSharingMode.Shared` 多视图共享同一物理 WebRTC 连接。
 
@@ -484,7 +485,7 @@ PreviewView.Source = live; // 复用同一物理连接与解码结果
 
 ---
 
-## 7. UI 控件与平台渲染集成（WPF / Avalonia）
+## 7. UI 控件与平台渲染集成（WPF / Avalonia / AwAUI）
 
 ### 7.1 呈现模式与解码策略组合
 
@@ -580,7 +581,24 @@ public static AppBuilder BuildAvaloniaApp() =>
 dotnet publish examples/FrameFlux.Demo.Avalonia.Desktop -c Release -p:EnableNativeAot=true -p:DesktopRuntimeIdentifier=win-x64
 ```
 
-### 7.4 单路高清播放器 vs 多路监控面板显存配置指南
+### 7.4 AwAUI（`FrameFlux.AwAUI.MediaView`）
+
+`FrameFlux.AwAUI` 面向 `.NET 10`（`net10.0` 与 `net10.0-android`），在单包内统一集成 Windows D3D11、Linux DMA-BUF/X11 与 Android HardwareBuffer/SurfaceView 渲染后端，支持 `.awaui` 单文件组件、纯 C# 组件与 NativeAOT：
+
+```csharp
+// Program.cs（桌面端）或 AwAUIActivity.ConfigureApp（Android）
+using FrameFlux.AwAUI;
+
+builder.UseFrameFlux(); // 自动注册当前平台 GPU/NativeSurface 呈现与 Android MediaCodec
+```
+
+- **Windows**：`GpuComposition` 通过零 VEBOX 3D Shader 与 `KeyedMutexSameKey` 共享纹理直通 `GpuInteropFeature`；`NativeSurface` 使用 `WindowsD3D11Presenter` + Win32 `GW_OWNER` 透明跟随浮窗承载 `Overlay`。
+- **Linux**：`GpuComposition` 通过离屏 EGL 将 NV12 DMA-BUF 转为 RGBA DMA-BUF 导入 `GpuInteropFeature`（需支持 `EGL_MESA_image_dma_buf_export` + `EGL_EXT_image_dma_buf_import`）；`NativeSurface` 采用共享 X11/EGL OpenGL ES 3.0 呈现器与单窗口离屏光栅化预乘 Alpha 浮层合成（兼容 X11、XWayland 与 WSLg）。
+- **Android**：API 26+ 支持 `MediaCodec` → `SurfaceTexture` → 双缓冲 `AHardwareBuffer` 直通 `GpuComposition`，API 24+ 支持 `SurfaceView` `NativeSurface`。
+
+完整用法与 Linux 运行说明请参阅 [src/FrameFlux.AwAUI/README.md](../src/FrameFlux.AwAUI/README.md) 与 [examples/FrameFlux.Demo.AwAUI/README.md](../examples/FrameFlux.Demo.AwAUI/README.md)。
+
+### 7.5 单路高清播放器 vs 多路监控面板显存配置指南
 
 不同业务对硬件隔离、画质与显存密度的诉求完全不同。FrameFlux 通过 `MediaVideoOptions.HardwareMemoryProfile` 提供三档开箱即用预设，并允许按需单独覆写 `HardwareDeviceSharing`、`CompositionScalingMode`、`ExtraHardwareFrames` 与 `MaximumWidth/MaximumHeight`：
 

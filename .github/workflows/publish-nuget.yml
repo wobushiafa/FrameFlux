@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Package version (for example, 0.2.2 for managed or 9.0.1 for native)
+        description: Package version (for example, 0.4.0 for managed or 9.0.1.1 for native)
         required: true
         type: string
       scope:
@@ -121,6 +121,7 @@ jobs:
             pack src/FrameFlux.Avalonia.Windows/FrameFlux.Avalonia.Windows.csproj
             pack src/FrameFlux.Avalonia.Linux/FrameFlux.Avalonia.Linux.csproj
             pack src/FrameFlux.Avalonia.Android/FrameFlux.Avalonia.Android.csproj
+            pack src/FrameFlux.AwAUI/FrameFlux.AwAUI.csproj
           fi
 
           if [[ "${PUBLISH_SCOPE}" == "native" || "${PUBLISH_SCOPE}" == "all" ]]; then
@@ -135,9 +136,9 @@ jobs:
           PUBLISH_SCOPE: ${{ steps.release.outputs.scope }}
         run: |
           case "${PUBLISH_SCOPE}" in
-            managed) expected_count=12 ;;
+            managed) expected_count=13 ;;
             native)  expected_count=3 ;;
-            all)     expected_count=15 ;;
+            all)     expected_count=16 ;;
             *) echo "Unknown publish scope: ${PUBLISH_SCOPE}" >&2; exit 1 ;;
           esac
 

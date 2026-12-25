@@ -62,8 +62,16 @@ var view = new MediaView
 
 ## 平台呈现能力
 
-| 平台 | `GpuComposition`（推荐，零 Airspace 浮层） | `NativeSurface`（原生子窗口） | `SoftwareBitmap`（兜底） |
+| 平台 | `GpuComposition`（推荐，零 Airspace 浮层） | `NativeSurface`（原生子窗口 + 透明浮层） | `SoftwareBitmap`（兜底） |
 | --- | --- | --- | --- |
-| **Windows** | D3D11VA + 零 VEBOX 3D Shader -> `GpuInteropFeature (DxgiGlobalHandle + KeyedMutex)` | `WindowsD3D11Presenter` + `NativeViewHost (HWND)` | 双缓冲 `Bgra8888` -> `GpuSurface.PresentSoftwareFallback` |
-| **Linux** | 离屏 EGL NV12 DMA-BUF -> RGBA DMA-BUF -> `GpuInteropFeature (DmaBufFd)`（支持 GLES & Vulkan / X11 & Wayland） | X11/EGL 共享上下文 + `NativeViewHost (XID)` | 同上 |
+| **Windows** | D3D11VA + 零 VEBOX 3D Shader -> `GpuInteropFeature (DxgiGlobalHandle + KeyedMutexSameKey)` | `WindowsD3D11Presenter` + `NativeViewHost (HWND)` + Win32 透明跟随 `GW_OWNER` 浮窗 | 双缓冲 `Bgra8888` -> `GpuSurface.PresentSoftwareFallback` |
+| **Linux** | 离屏 EGL NV12 DMA-BUF -> RGBA DMA-BUF -> `GpuInteropFeature (DmaBufFd)`（支持 GLES & Vulkan / X11 & Wayland） | 共享 X11/EGL OpenGL ES 3.0（YUV420P / NV12 / BGRA32）+ `NativeViewHost (XID)` + 单窗口离屏光栅化内联预乘 Alpha 浮层合成（兼容 WSLg / XWayland 与 X11） | 同上 |
 | **Android** | API 26+ `MediaCodec` -> `SurfaceTexture` -> 双缓冲 RGBA `AHardwareBuffer` -> `GpuInteropFeature (HardwareBuffer)` | API 24+ `SurfaceView` + `AndroidNativeViewRegistry` + `NativeViewHost` | 同上 |
+
+## Linux 运行环境要求
+
+- **运行时与窗口后端**：目标框架为 `.NET 10`；AwAUI 原生 Wayland 后端要求 `glibc >= 2.34`，较旧发行版或 WSLg 可通过 X11（`AWAUI_LINUX_BACKEND=x11`）运行。
+- **FFmpeg 原生库**：配套 `FrameFlux.FFmpeg.NativeAssets.Linux`（`9.0.1.1`）的 `linux-x64` 库最高仅依赖 `glibc 2.17`，运行时需宿主机提供 `libva.so.2`、`libva-drm.so.2`、`libdrm.so.2` 与 `libgnutls.so.30`（Ubuntu 18.04+ / Debian 10+ 开箱提供）。
+- **GPU 呈现能力**：
+  - `GpuComposition` 需具备真实 DRM GPU 且 Mesa EGL 支持 `EGL_MESA_image_dma_buf_export` 与 `EGL_EXT_image_dma_buf_import`（如物理 Intel / AMD GPU）；
+  - `NativeSurface`（含透明内联浮层）仅需 X11 / XWayland 与 OpenGL ES 3.0，支持含 WSL2（Ubuntu 24.04 + D3D12 Mesa）在内的广泛桌面环境，不支持时自动优雅回退至 `SoftwareBitmap`。

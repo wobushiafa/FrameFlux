@@ -2,6 +2,27 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [0.4.0] - 2026-12-25（配套原生包 `ffmpeg-v9.0.1.1`）
+
+### 新增
+
+- **全新 AwAUI 跨平台媒体控件与全平台硬件呈现后端（`FrameFlux.AwAUI`，`net10.0` / `net10.0-android`）**：
+  - 新增统一托管包 `FrameFlux.AwAUI`，提供 `MediaView`、`MediaViewController`、`MediaVideoStretch`、`FrameFluxAwAui` 与 `UseFrameFlux()` 启动扩展，原生兼容 `.awaui` 声明式单文件组件、纯 C# 组件与 NativeAOT，完整对齐 `HasPresentedFrame`、`FirstFramePresented`、旋转/镜像、截图、流录制、浮层与实时诊断契约。
+  - **Windows**：`GpuComposition` 基于 `FrameFlux.Rendering.Windows` 零 VEBOX 3D Shader 与新增 `KeyedMutexSameKey` 共享 DXGI 纹理直通 AwAUI `GpuInteropFeature`；`NativeSurface` 使用 `WindowsD3D11Presenter` + Win32 `GW_OWNER` 透明跟随浮窗（注入透明 `:root` 样式覆写并禁用系统圆角裁切）承载 `Overlay`；支持双缓冲 `SoftwareBitmap` 兜底。
+  - **Linux**：`GpuComposition` 通过离屏 EGL 将 NV12 DMA-BUF 转换为 RGBA DMA-BUF 导入 `GpuInteropFeature`（兼容 GLES / Vulkan 与 X11 / Wayland）；`NativeSurface` 采用共享 X11 / EGL OpenGL ES 3.0 呈现器（支持 YUV420P / NV12 / BGRA32），并引入 `LinuxInlineOverlayRasterizer` 按 `DisplayList.ContentHash` 增量光栅化 `Overlay` 子树后直接在单窗口 EGL 帧缓冲中执行预乘 Alpha 混合，彻底规避 WSLg / 合成器多顶层窗口 Z-order 冲突；支持 `SoftwareBitmap` 兜底。
+  - **Android**：API 26+ `MediaCodec` → `SurfaceTexture` → 双缓冲 RGBA `AHardwareBuffer` 直通 `GpuComposition`，API 24+ `SurfaceView` 支撑 `NativeSurface`，`UseFrameFlux()` 自动注册 `FrameFluxAndroidMediaCodec`。
+  - `MediaViewController` 内置零分配 UI 线程切回调度与能力安全保护，避免异步切流、切换呈现模式或操作直播源不支持的能力（如倍速/循环）时触发跨线程异常或未处理异常。
+  - 新增桌面与 Android 示例应用（`examples/FrameFlux.Demo.AwAUI` / `.Desktop` / `.Android`）及跨平台自动化测试套件 `tests/FrameFlux.AwAUI.Tests`。
+- **`FrameFlux.WebRtc` Linux VAAPI 硬件解码与 DRM PRIME DMA-BUF 输出**：
+  - `FfmpegWebRtcVideoDecoder` 补齐跨平台运行时探测与 `libswresample` 预加载，新增 Linux 共享 VAAPI 硬件设备池及 DRM PRIME DMA-BUF 描述符导出（`WebRtcDmaBufDescriptorReader`），使 Linux 下 WebRTC 视频可直接零拷贝进入 `GpuComposition` 与 `NativeSurface`，不可用时自动回退 CPU 软解。
+
+### 变更
+
+- **Linux x64 原生 FFmpeg 9.0.1 降级重构至 GLIBC 2.17 基线（配套原生包 `ffmpeg-v9.0.1.1`）**：
+  - 基于 Ubuntu 16.04 + Clang 10.0.0 + `ld.lld` + NASM 2.16.03 重编全部 6 个 `linux-x64` FFmpeg 9.0.1 共享库，最高所需 GLIBC 符号版本由 `2.35` 降至 **`2.17`**（`libavutil.so.61` 为 `2.17`，其余 5 个库为 `2.14`），保留 VAAPI（`libva.so.2` / `libva-drm.so.2`）、`libdrm.so.2` 与 GnuTLS 3.4+（`libgnutls.so.30`），大幅扩展 Ubuntu 18.04+ / Debian 10+ 等发行版兼容性。
+- **CI 与 NuGet 发版流水线扩展**：
+  - 托管 NuGet 包清单由 12 个扩展至 **13 个**（纳入 `FrameFlux.AwAUI`），总包数 16 个；Windows / Linux CI 纳入 `FrameFlux.AwAUI` 构建与 `FrameFlux.AwAUI.Tests` 回归测试；`eng/verify-packages.py` 将 `linux-x64` 的 GLIBC 回归上限收紧至 `<= 2.17`。
+
 ## [0.3.4] - 2026-12-25
 
 ### 新增

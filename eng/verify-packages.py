@@ -13,7 +13,7 @@ parser.add_argument(
     "--mode",
     choices=("managed", "native", "all"),
     default="all",
-    help="Package set to validate: managed (12), native (3), or all (15).",
+    help="Package set to validate: managed (13), native (3), or all (16).",
 )
 args = parser.parse_args()
 directory = args.directory
@@ -24,6 +24,7 @@ managed = {
     "FrameFlux.FFmpeg", "FrameFlux.FFmpeg.Android", "FrameFlux.WebRtc",
     "FrameFlux.Rendering.Windows", "FrameFlux.Wpf", "FrameFlux.Avalonia",
     "FrameFlux.Avalonia.Windows", "FrameFlux.Avalonia.Linux", "FrameFlux.Avalonia.Android",
+    "FrameFlux.AwAUI",
 }
 native_rids = {
     "FrameFlux.FFmpeg.NativeAssets.Windows": ["win-x64", "win-x86", "win-arm64"],
@@ -132,7 +133,10 @@ for path in sorted(directory.glob("*.nupkg")):
                         )
                         if rid.startswith("linux"):
                             versions_required = [(int(a), int(b)) for a, b in re.findall(rb"GLIBC_(\d+)\.(\d+)", data)]
-                            assert not versions_required or max(versions_required) <= (2, 35), f"glibc too new: {name}"
+                            max_glibc = (2, 17) if rid == "linux-x64" else (2, 35)
+                            assert not versions_required or max(versions_required) <= max_glibc, (
+                                f"glibc too new (expected <= {max_glibc[0]}.{max_glibc[1]}, got {max(versions_required)}): {name}"
+                            )
                             if component == "avformat" and rid in ("linux-x64", "linux-x86"):
                                 assert b"--enable-gnutls" in data and b"gnutls_init" in data, (
                                     f"Missing GnuTLS support: {name}"

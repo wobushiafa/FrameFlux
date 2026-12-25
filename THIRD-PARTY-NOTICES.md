@@ -3,7 +3,7 @@
 FrameFlux source and managed packages are MIT licensed. Native packages carry
 separate third-party licenses; FrameFlux's MIT license does not replace them.
 Managed dependency versions are recorded in Directory.Packages.props and the
-NuGet dependency groups, including Avalonia, SIPSorcery, FFmpeg.AutoGen and NAudio.
+NuGet dependency groups, including Avalonia, AwAUI, SIPSorcery, FFmpeg.AutoGen and NAudio.
 
 ## FFmpeg 9.0.1 native packages
 
@@ -19,7 +19,12 @@ not mean these builds enable FFmpeg's GPL-only components.
   Clang (ARM64), D3D11VA/DXVA2 and Schannel, with runtimes linked statically.
   MinGW-w64 and llvm-mingw notices are included. FFmpegKit and external codecs
   are not bundled.
-- Linux x64/x86: Ubuntu 22.04, GCC 11.4, glibc 2.35 baseline, VAAPI, libdrm and
+- Linux x64: Ubuntu 16.04 (glibc 2.23 environment; highest required glibc
+  symbol version is 2.17), Clang 10.0.0 + ld.lld, NASM 2.16.03, VAAPI
+  (libva 2.14 / libva.so.2, libva-drm.so.2), libdrm 2.4.91 and GnuTLS 3.4.10
+  (libgnutls.so.30). libva, libva-drm, libdrm and GnuTLS are dynamic system
+  dependencies.
+- Linux x86: Ubuntu 22.04, GCC 11.4, glibc 2.35 baseline, VAAPI, libdrm and
   GnuTLS. libva, libva-drm, libdrm and GnuTLS are dynamic system dependencies.
 - Linux ARM64/ARM32 (`armhf`): software-decoding builds with highest required
   glibc symbol version 2.35 (ARM64 using GCC 15 and Debian 2.36-8cross1 sysroot;

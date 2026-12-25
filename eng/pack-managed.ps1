@@ -26,6 +26,7 @@ $projects = @(
     'src/FrameFlux.Avalonia.Windows/FrameFlux.Avalonia.Windows.csproj'
     'src/FrameFlux.Avalonia.Linux/FrameFlux.Avalonia.Linux.csproj'
     'src/FrameFlux.Avalonia.Android/FrameFlux.Avalonia.Android.csproj'
+    'src/FrameFlux.AwAUI/FrameFlux.AwAUI.csproj'
 )
 
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
