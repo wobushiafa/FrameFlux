@@ -2,6 +2,23 @@
 
 本文档记录 FrameFlux 各版本的主要功能新增、架构调整与缺陷修复。
 
+## [0.3.4] - 2026-12-25
+
+### 新增
+
+- **加密媒体流解密、自定义 HTTP 请求头与透传输入选项（`FrameFlux.Abstractions` + `FrameFlux.FFmpeg`）**：
+  - 新增 `MediaDecryptionOptions`（`Key` 对应 FFmpeg `decryption_key`、`Keys` 对应多轨道 `KID -> Key` 的 `decryption_keys`），支持 MP4 / fMP4 CENC（AES-128-CTR / AES-128-CBC）与 `crypto` 协议解密播放及零重编码明文录制。
+  - 在 `MediaNetworkOptions` 中新增 `UserAgent` 与 `Headers`（自动校验头名与防 CRLF 注入、规范化 `\r\n` 格式并对 `User-Agent` 去重），在 `MediaOpenOptions` 中新增 `Decryption` 与后端透传字典 `AdditionalInputOptions`。
+  - 为包含字典的配置项实现基于内容的值相等性与防御性不可变快照（兼容 `SharedMediaSessionPool`、硬解回退软解及桌面/Android 双解复用路径），并对 `ToString()` 中的密钥与请求头值自动脱敏。
+- **`MediaView` 首帧上屏状态（`FrameFlux.Wpf` + `FrameFlux.Avalonia`）**：
+  - WPF 与 Avalonia 的 `MediaView` 对称新增只读属性 `HasPresentedFrame` 与 `FirstFramePresented` 事件，并在触发前先刷新 `EffectivePresentationMode` 与播放快照；Android `MediaCodec` 共享 Surface 路径校准为实际渲染出帧后通过 `IAndroidVideoSurfaceOutput.NotifyFrameRendered` 通知。
+
+### 修复
+
+- **起播状态机与 Android 硬解元数据回写**：
+  - 解耦 `WebRtcMediaPlayer` 内部运行态与对外 `MediaPlaybackState`，WebRTC 与 FFmpeg 在建连及等待首帧期间保持 `Buffering`，待真实媒体就绪后再进入 `Playing`（兼容纯音频、WHIP `SendOnly` 与共享会话）。
+  - 修复 Android `MediaCodec` 直出 Surface 路径丢失 `StreamInfo`（分辨率/编码/帧率）与 `Diagnostics` 统计的问题，覆盖 WebRTC 与 FFmpeg 双引擎。
+
 ## [0.3.3] - 2026-12-23（配套原生包 `ffmpeg-v9.0.1`）
 
 ### 修复
