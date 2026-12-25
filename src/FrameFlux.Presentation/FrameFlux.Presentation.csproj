@@ -20,6 +20,8 @@
     <InternalsVisibleTo Include="FrameFlux.Avalonia" />
     <InternalsVisibleTo Include="FrameFlux.Avalonia.Linux" />
     <InternalsVisibleTo Include="FrameFlux.Avalonia.Windows" />
+    <InternalsVisibleTo Include="FrameFlux.AwAUI" />
+    <InternalsVisibleTo Include="FrameFlux.AwAUI.Tests" />
     <InternalsVisibleTo Include="FrameFlux.Wpf" />
     <InternalsVisibleTo Include="FrameFlux.FFmpeg.Tests" />
   </ItemGroup>

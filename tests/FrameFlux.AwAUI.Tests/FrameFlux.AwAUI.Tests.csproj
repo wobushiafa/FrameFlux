@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\FrameFlux.AwAUI\FrameFlux.AwAUI.csproj" />
+    <ProjectReference Include="..\..\src\FrameFlux.Presentation\FrameFlux.Presentation.csproj" />
+    <ProjectReference Include="..\..\src\FrameFlux.Rendering.Windows\FrameFlux.Rendering.Windows.csproj" />
+    <ProjectReference Include="..\..\examples\FrameFlux.Demo.AwAUI\FrameFlux.Demo.AwAUI.csproj" />
+    <PackageReference Include="AwAUI.Headless" />
+    <PackageReference Include="AwAUI.Render" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

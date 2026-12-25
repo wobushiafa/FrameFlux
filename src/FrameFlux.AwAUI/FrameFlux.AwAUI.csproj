@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net10.0-android</TargetFrameworks>
+    <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net10.0-android'">24</SupportedOSPlatformVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsPackable>true</IsPackable>
+    <PackageId>FrameFlux.AwAUI</PackageId>
+    <Description>AwAUI cross-platform media playback controls and hardware rendering backends (Windows D3D11, Linux DMA-BUF/X11, Android HardwareBuffer/SurfaceView, and SoftwareBitmap fallback) for FrameFlux.</Description>
+    <PackageTags>media;video;playback;rtsp;webrtc;capture;awaui;cross-platform;d3d11;dmabuf;android</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <ProjectReference Include="..\FrameFlux.Abstractions\FrameFlux.Abstractions.csproj" />
+    <ProjectReference Include="..\FrameFlux.Presentation\FrameFlux.Presentation.csproj" />
+    <PackageReference Include="AwAUI.UI" />
+    <PackageReference Include="AwAUI.Hosting" />
+    <InternalsVisibleTo Include="FrameFlux.AwAUI.Tests" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <ProjectReference Include="..\FrameFlux.Rendering.Windows\FrameFlux.Rendering.Windows.csproj" />
+    <PackageReference Include="AwAUI.Render" />
+    <Compile Remove="Rendering\Android\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-android'">
+    <ProjectReference Include="..\FrameFlux.FFmpeg.Android\FrameFlux.FFmpeg.Android.csproj" />
+    <PackageReference Include="AwAUI.Android" />
+    <Compile Remove="Rendering\Windows\**\*.cs" />
+    <Compile Remove="Rendering\Linux\**\*.cs" />
+  </ItemGroup>
+</Project>

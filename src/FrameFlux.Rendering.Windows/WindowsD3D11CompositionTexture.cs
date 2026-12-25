@@ -16,6 +16,7 @@ internal readonly record struct WindowsD3D11CompositionFrame(
 internal enum WindowsD3D11CompositionSynchronization
 {
     KeyedMutex,
+    KeyedMutexSameKey,
     Shared
 }
 
@@ -252,7 +253,10 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
                 if (_keyedMutex is not null)
                 {
                     _deviceContext!.Flush();
-                    _keyedMutex.ReleaseSync(1UL);
+                    _keyedMutex.ReleaseSync(
+                        _synchronization == WindowsD3D11CompositionSynchronization.KeyedMutexSameKey
+                            ? 0UL
+                            : 1UL);
                     keyReleased = true;
                 }
                 else
@@ -515,14 +519,16 @@ internal sealed class WindowsD3D11CompositionTexture : IDisposable
             Usage = ResourceUsage.Default,
             BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
             CPUAccessFlags = CpuAccessFlags.None,
-            MiscFlags = _synchronization ==
-                WindowsD3D11CompositionSynchronization.KeyedMutex
+            MiscFlags = _synchronization is
+                WindowsD3D11CompositionSynchronization.KeyedMutex or
+                WindowsD3D11CompositionSynchronization.KeyedMutexSameKey
                 ? ResourceOptionFlags.SharedKeyedMutex
                 : ResourceOptionFlags.Shared
         };
         _outputTexture = _device!.CreateTexture2D(textureDescription);
-        if (_synchronization ==
-            WindowsD3D11CompositionSynchronization.KeyedMutex)
+        if (_synchronization is
+            WindowsD3D11CompositionSynchronization.KeyedMutex or
+            WindowsD3D11CompositionSynchronization.KeyedMutexSameKey)
         {
             _keyedMutex = _outputTexture.QueryInterface<IDXGIKeyedMutex>();
             _acquireSync = Marshal.GetDelegateForFunctionPointer<AcquireSyncDelegate>(
