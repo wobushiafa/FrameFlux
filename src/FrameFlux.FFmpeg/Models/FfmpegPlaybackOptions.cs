@@ -63,4 +63,6 @@ internal sealed class FfmpegPlaybackOptions
     public bool ForceOpaqueAlpha { get; init; } = true;
 
     public FfmpegScaleQuality ScaleQuality { get; init; } = FfmpegScaleQuality.Bilinear;
+
+    public IReadOnlyList<KeyValuePair<string, string>> InputOptions { get; init; } = [];
 }

@@ -124,8 +124,9 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
         bool isSharedPhysicalSession = false)
     {
         Source = source ?? throw new ArgumentNullException(nameof(source));
-        Options = options ?? throw new ArgumentNullException(nameof(options));
-        Options.Validate();
+        RuntimeCompat.NotNull(options, nameof(options));
+        options.Validate();
+        Options = FFmpegInputOptionPolicy.CreateImmutableOptionsSnapshot(options);
         _volume = volume;
         _isMuted = isMuted;
         _videoOutput = videoOutput;
@@ -787,7 +788,8 @@ internal sealed class FfmpegMediaSession : IFfmpegMediaSession, IMediaFrameLease
             AudioOutputDeviceId = Options.Audio.OutputDeviceId,
             AudioBufferDurationMilliseconds = ToMilliseconds(Options.Audio.BufferDuration),
             Volume = _volume,
-            IsMuted = _isMuted
+            IsMuted = _isMuted,
+            InputOptions = FFmpegInputOptionPolicy.BuildCustomInputOptions(Options)
         };
 
     internal static FfmpegFrameDeliveryMode ResolveFrameDeliveryMode(IMediaVideoOutput? output) =>

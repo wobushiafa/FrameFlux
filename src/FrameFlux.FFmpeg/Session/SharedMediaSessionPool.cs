@@ -57,17 +57,20 @@ internal sealed class SharedMediaSessionPool
 
     private sealed record SharedMediaSessionKey(string Source, MediaOpenOptions Options)
     {
-        internal static SharedMediaSessionKey Create(MediaSource source, MediaOpenOptions options) =>
-            new(
+        internal static SharedMediaSessionKey Create(MediaSource source, MediaOpenOptions options)
+        {
+            var snapshot = FFmpegInputOptionPolicy.CreateImmutableOptionsSnapshot(options);
+            return new(
                 source.Uri.AbsoluteUri,
-                options with
+                snapshot with
                 {
                     SessionSharing = MediaSessionSharingMode.Dedicated,
-                    Video = options.Video with
+                    Video = snapshot.Video with
                     {
                         CompositionScalingMode = MediaCompositionScalingMode.Automatic
                     }
                 });
+        }
     }
 }
 

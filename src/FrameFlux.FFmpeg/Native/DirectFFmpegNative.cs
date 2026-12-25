@@ -13,16 +13,31 @@ internal static class FrameFluxFFmpegNative
         in NativeFfmpegOptions options,
         CancellationToken cancellationToken,
         out NativeFfmpegSessionHandle session) =>
-        Open(options, packetReader: false, cancellationToken, out session);
+        Open(options, inputOptions: null, packetReader: false, cancellationToken, out session);
+
+    internal static int OpenDecoder(
+        in NativeFfmpegOptions options,
+        IReadOnlyList<KeyValuePair<string, string>>? inputOptions,
+        CancellationToken cancellationToken,
+        out NativeFfmpegSessionHandle session) =>
+        Open(options, inputOptions, packetReader: false, cancellationToken, out session);
 
     internal static int OpenPacketReader(
         in NativeFfmpegOptions options,
         CancellationToken cancellationToken,
         out NativeFfmpegSessionHandle session) =>
-        Open(options, packetReader: true, cancellationToken, out session);
+        Open(options, inputOptions: null, packetReader: true, cancellationToken, out session);
+
+    internal static int OpenPacketReader(
+        in NativeFfmpegOptions options,
+        IReadOnlyList<KeyValuePair<string, string>>? inputOptions,
+        CancellationToken cancellationToken,
+        out NativeFfmpegSessionHandle session) =>
+        Open(options, inputOptions, packetReader: true, cancellationToken, out session);
 
     private static int Open(
         in NativeFfmpegOptions options,
+        IReadOnlyList<KeyValuePair<string, string>>? inputOptions,
         bool packetReader,
         CancellationToken cancellationToken,
         out NativeFfmpegSessionHandle session)
@@ -33,7 +48,7 @@ internal static class FrameFluxFFmpegNative
             using var cancellationRegistration = cancellationToken.Register(
                 static target => ((DirectFfmpegSession)target!).Cancel(),
                 state);
-            var result = state.Open(options);
+            var result = state.Open(options, inputOptions);
             session = new NativeFfmpegSessionHandle(AllocateHandle(state));
             return result;
         }

@@ -113,7 +113,9 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             : recorder.Stop();
     }
 
-    internal int Open(in NativeFfmpegOptions options)
+    internal int Open(
+        in NativeFfmpegOptions options,
+        IReadOnlyList<KeyValuePair<string, string>>? inputOptions = null)
     {
         if (options.Url == IntPtr.Zero)
         {
@@ -144,37 +146,15 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             var isHls = hasUri && uri is not null && FfmpegSource.IsHls(uri);
             var isHttpMedia = hasUri && uri is not null && FfmpegSource.IsHttpMedia(uri);
             var androidCaBundlePath = AndroidTlsTrustStore.EnsureConfigured();
-            if (hasUri && uri is not null &&
-                uri.Scheme is "rtsp" or "rtsps")
-            {
-                var transport = Marshal.PtrToStringUTF8(options.Transport) ?? "tcp";
-                SetDictionary(ref dictionary, "rtsp_transport", transport);
-                if (!string.IsNullOrWhiteSpace(androidCaBundlePath) &&
-                    (uri.Scheme is "rtsps" ||
-                     string.Equals(transport, "https", StringComparison.OrdinalIgnoreCase)))
-                {
-                    SetDictionary(ref dictionary, "ca_file", androidCaBundlePath);
-                }
-            }
-            if (hasUri && uri is not null &&
-                uri.Scheme is "http" or "https")
-            {
-                SetDictionary(ref dictionary, "buffer_size", "4194304");
-                SetDictionary(ref dictionary, "reconnect", "1");
-                SetDictionary(ref dictionary, "reconnect_streamed", "1");
-                SetDictionary(ref dictionary, "reconnect_delay_max", "5");
-                if (!string.IsNullOrWhiteSpace(androidCaBundlePath) &&
-                    uri.Scheme is "https")
-                {
-                    SetDictionary(ref dictionary, "ca_file", androidCaBundlePath);
-                }
-            }
-            SetTimeout(ref dictionary, "timeout", options.OpenTimeoutMilliseconds);
-            SetTimeout(ref dictionary, "rw_timeout", options.ReadTimeoutMilliseconds);
-            foreach (var option in FFmpegInputOptionPolicy.GetLowLatencyOptions(
+            var transport = Marshal.PtrToStringUTF8(options.Transport);
+            foreach (var option in FFmpegInputOptionPolicy.BuildOpenInputOptions(
+                url,
+                transport,
+                options.OpenTimeoutMilliseconds,
+                options.ReadTimeoutMilliseconds,
                 options.LowLatency != 0,
-                isHls,
-                isHttpMedia))
+                androidCaBundlePath,
+                inputOptions))
             {
                 SetDictionary(ref dictionary, option.Key, option.Value);
             }
@@ -1305,17 +1285,6 @@ internal sealed class DirectFfmpegSession(FFmpegApi api, bool packetReader) : ID
             _nextAudioPresentationSeconds +=
                 sampleFrames * _audioPlaybackRate /
                 Math.Max(1d, output.SampleRate);
-        }
-    }
-
-    private void SetTimeout(ref IntPtr dictionary, string key, int milliseconds)
-    {
-        if (milliseconds > 0)
-        {
-            SetDictionary(
-                ref dictionary,
-                key,
-                checked((long)milliseconds * 1000).ToString(CultureInfo.InvariantCulture));
         }
     }
 

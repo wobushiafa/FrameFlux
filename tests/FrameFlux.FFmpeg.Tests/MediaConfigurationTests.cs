@@ -294,4 +294,181 @@ public sealed class MediaConfigurationTests
 
         Assert.Equal(expected, options.CreateSnapshotFrames);
     }
+
+    [Fact]
+    public void OpenOptions_ValidateUserAgentHeadersDecryptionAndAdditionalOptions()
+    {
+        new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                UserAgent = "FrameFlux/1.0",
+                Headers = new Dictionary<string, string>
+                {
+                    ["Referer"] = "https://example.com/",
+                    ["Cookie"] = "sid=abc",
+                    ["X-Custom-Header"] = "value"
+                }
+            },
+            Decryption = new MediaDecryptionOptions
+            {
+                Key = "0123456789ABCDEF0123456789abcdef",
+                Keys = new Dictionary<string, string>
+                {
+                    ["00112233445566778899aabbccddeeff"] = "ffeeddccbbaa99887766554433221100"
+                }
+            },
+            AdditionalInputOptions = new Dictionary<string, string>
+            {
+                ["probesize"] = "5000000",
+                ["headers"] = "X-Raw: 1\r\n"
+            }
+        }.Validate();
+
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions { UserAgent = "   " }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions { UserAgent = "Bad\r\nAgent" }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                Headers = new Dictionary<string, string> { ["Bad Header"] = "value" }
+            }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                Headers = new Dictionary<string, string> { ["Referer:Injected"] = "value" }
+            }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                Headers = new Dictionary<string, string>
+                {
+                    ["Referer"] = "https://a.example",
+                    ["referer"] = "https://b.example"
+                }
+            }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                Headers = new Dictionary<string, string> { ["Referer"] = "https://a.example\r\nX-Evil: 1" }
+            }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Decryption = new MediaDecryptionOptions { Key = "abc" }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Decryption = new MediaDecryptionOptions { Key = "0x0123456789abcdef0123456789abcdef" }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            Decryption = new MediaDecryptionOptions
+            {
+                Keys = new Dictionary<string, string>
+                {
+                    ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] = "11111111111111111111111111111111",
+                    ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] = "22222222222222222222222222222222"
+                }
+            }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            AdditionalInputOptions = new Dictionary<string, string> { [" "] = "1" }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            AdditionalInputOptions = new Dictionary<string, string> { ["bad\nkey"] = "1" }
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MediaOpenOptions
+        {
+            AdditionalInputOptions = new Dictionary<string, string> { ["probesize"] = null! }
+        }.Validate());
+    }
+
+    [Fact]
+    public void OpenOptions_ValueEqualityAndRedactedToStringWorkForDictionariesAndSecrets()
+    {
+        var first = new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                UserAgent = "FrameFlux/1.0",
+                Headers = new Dictionary<string, string>
+                {
+                    ["Referer"] = "https://example.com",
+                    ["Authorization"] = "Bearer super-secret-token"
+                }
+            },
+            Decryption = new MediaDecryptionOptions
+            {
+                Key = "0123456789abcdef0123456789abcdef",
+                Keys = new Dictionary<string, string>
+                {
+                    ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] = "11111111111111111111111111111111"
+                }
+            },
+            AdditionalInputOptions = new Dictionary<string, string>
+            {
+                ["probesize"] = "5000000",
+                ["cookies"] = "session=top-secret"
+            }
+        };
+        var second = new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions
+            {
+                UserAgent = "FrameFlux/1.0",
+                Headers = new Dictionary<string, string>
+                {
+                    ["authorization"] = "Bearer super-secret-token",
+                    ["referer"] = "https://example.com"
+                }
+            },
+            Decryption = new MediaDecryptionOptions
+            {
+                Key = "0123456789ABCDEF0123456789ABCDEF",
+                Keys = new Dictionary<string, string>
+                {
+                    ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] = "11111111111111111111111111111111"
+                }
+            },
+            AdditionalInputOptions = new Dictionary<string, string>
+            {
+                ["cookies"] = "session=top-secret",
+                ["probesize"] = "5000000"
+            }
+        };
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+
+        var defaultWithEmpty = new MediaOpenOptions
+        {
+            Network = new MediaNetworkOptions { Headers = new Dictionary<string, string>() },
+            Decryption = new MediaDecryptionOptions { Keys = new Dictionary<string, string>() },
+            AdditionalInputOptions = new Dictionary<string, string>()
+        };
+        Assert.Equal(new MediaOpenOptions(), defaultWithEmpty);
+        Assert.Equal(new MediaOpenOptions().GetHashCode(), defaultWithEmpty.GetHashCode());
+
+        var text = first.ToString();
+        Assert.DoesNotContain("0123456789abcdef", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("1111111111111111", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("super-secret-token", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("top-secret", text, StringComparison.Ordinal);
+        Assert.Contains("[Redacted]", text, StringComparison.Ordinal);
+    }
 }

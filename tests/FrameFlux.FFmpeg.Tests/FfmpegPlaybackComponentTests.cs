@@ -68,7 +68,12 @@ public sealed class FfmpegPlaybackComponentTests
             EnableAudio = false,
             Volume = 0.4,
             IsMuted = true,
-            ScaleQuality = FfmpegScaleQuality.Bicubic
+            ScaleQuality = FfmpegScaleQuality.Bicubic,
+            InputOptions =
+            [
+                new KeyValuePair<string, string>("user_agent", "FallbackAgent/1.0"),
+                new KeyValuePair<string, string>("decryption_key", "0123456789abcdef0123456789abcdef")
+            ]
         };
 
         var fallback = FfmpegPlaybackPolicy.CreateSoftwareFallbackOptions(source);
@@ -86,6 +91,7 @@ public sealed class FfmpegPlaybackComponentTests
         Assert.Equal(source.Volume, fallback.Volume);
         Assert.Equal(source.IsMuted, fallback.IsMuted);
         Assert.Equal(source.ScaleQuality, fallback.ScaleQuality);
+        Assert.Equal(source.InputOptions, fallback.InputOptions);
     }
 
     [Fact]

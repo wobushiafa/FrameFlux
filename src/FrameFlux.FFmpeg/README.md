@@ -63,6 +63,12 @@ loadingIndicator.IsVisible = mediaView.State == MediaPlaybackState.Buffering;
 
 - HLS（`.m3u8`）作为直播源处理，内置 1024 级异步包预取队列与防欠载音频缓冲。
 
+## 加密媒体解密、自定义 HTTP 请求头与透传输入选项
+
+- **自定义 `User-Agent` 与 HTTP 请求头**：通过 `MediaNetworkOptions.UserAgent` 与 `MediaNetworkOptions.Headers` 传递（自动按 `\r\n` 规范化格式化并去重 `User-Agent`），同时覆盖桌面与 Android 两条解复用路径，断线重连与硬件回退软解时自动保持。
+- **CENC 媒体解密**：通过 `MediaOpenOptions.Decryption` 设置 `Key`（映射 FFmpeg `decryption_key`）或 `Keys`（多轨道 `KID -> Key`，映射 FFmpeg `decryption_keys`）；解密在解复用阶段完成，播放与 `StartRecordingAsync` 录制均自动获得明文音视频包。
+- **高级透传选项**：通过 `MediaOpenOptions.AdditionalInputOptions` 直接透传其他 `avformat_open_input` 选项（如 `probesize`、`analyzeduration`、`cookies`、`http_proxy`），强类型属性优先生效，且对象 `ToString()` 会自动脱敏密钥与请求头值。
+
 ## 并发开流限流
 
 同时启动大量通道时，可通过 `FfmpegMediaPlayerFactoryOptions.MaximumConcurrentOpenOperations` 限制并发探测与开流数（默认按逻辑处理器数自动取 `2 ~ 4`，设为 `null` 取消限制）：

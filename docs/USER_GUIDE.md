@@ -86,7 +86,11 @@ Idle ──OpenAsync──▶ Opening ──▶ Ready ──PlayAsync──▶ P
 | 配置类 / 属性 | 类型 | 默认值 | 取值范围 / 说明 |
 | --- | --- | --- | --- |
 | `MediaOpenOptions.SessionSharing` | `MediaSessionSharingMode` | `Dedicated` | `Dedicated`（独占物理会话）或 `Shared`（同源多视图共享物理会话） |
+| `MediaOpenOptions.Decryption` | `MediaDecryptionOptions?` | `null` | 可选解密配置：`Key`（十六进制默认密钥，对应 FFmpeg `decryption_key`）与 `Keys`（多轨道 `KID -> Key`，对应 FFmpeg `decryption_keys`） |
+| `MediaOpenOptions.AdditionalInputOptions` | `IReadOnlyDictionary<string, string>?` | `null` | 可选后端透传输入选项（FFmpeg 写入 `avformat_open_input` 的 `AVDictionary`，如 `probesize`、`analyzeduration`、`cookies`、`http_proxy`；强类型属性优先生效） |
 | `Network.Transport` | `MediaTransport` | `Automatic` | `Automatic`、`Tcp`、`Udp`、`HttpTunnel`、`HttpsTunnel`（RTSP 传输方式） |
+| `Network.UserAgent` | `string?` | `null` | 自定义 HTTP/HTTPS/RTSP `User-Agent` 请求头 |
+| `Network.Headers` | `IReadOnlyDictionary<string, string>?` | `null` | 附加自定义 HTTP 请求头（如 `Referer`、`Cookie`、`Authorization`）；自动按 `\r\n` 规范化拼接并去重 `User-Agent` |
 | `Network.OpenTimeout` | `TimeSpan?` | `5s` | 打开超时；`null` 表示不限时，非空须 `> 0` |
 | `Network.EndpointProbeTimeout` | `TimeSpan?` | `null` | 端点预探测超时；`null` 禁用，非空须 `> 0` |
 | `Network.ReadTimeout` | `TimeSpan?` | `5s` | 读包超时；`null` 禁用，非空须 `> 0` |
@@ -183,6 +187,40 @@ if (player.Capabilities.CanSeek)
 
 if (player.Capabilities.CanPause)
     await player.PauseAsync();
+```
+
+### 3.2.1 加密媒体流解密与自定义 HTTP 请求头 / User-Agent
+
+对于需要 CENC 解密密钥（等价于命令行 `ffmpeg -decryption_key <key> -user_agent "<UA>" -i "<play_url>"`）以及鉴权请求头（`Referer` / `Cookie` / `Authorization`）的 MP4 / fMP4 / HLS 源，可直接通过 `MediaOpenOptions` 配置（原生 Windows / Linux / Android FFmpeg 9.0.1 资产已内置 `mov` CENC 解密与 `crypto` 协议支持，且录制 `StartRecordingAsync` 将自动保存解密后的明文文件）：
+
+```csharp
+await player.OpenAsync(
+    MediaSource.Parse("https://cdn.example.com/encrypted/video.mp4"),
+    new MediaOpenOptions
+    {
+        Network = new MediaNetworkOptions
+        {
+            UserAgent = "MyAppPlayer/1.0",
+            Headers = new Dictionary<string, string>
+            {
+                ["Referer"] = "https://example.com/",
+                ["Authorization"] = "Bearer <token>"
+            }
+        },
+        Decryption = new MediaDecryptionOptions
+        {
+            // 单密钥（十六进制，映射至 FFmpeg decryption_key）
+            Key = "76a6c65c5ea762046bd749a2e632ccbb",
+            // 或多轨道 KID -> Key（十六进制，映射至 FFmpeg decryption_keys）
+            // Keys = new Dictionary<string, string> { ["<kid_hex>"] = "<key_hex>" }
+        },
+        // 可选：透传其他 FFmpeg avformat_open_input 参数
+        AdditionalInputOptions = new Dictionary<string, string>
+        {
+            ["probesize"] = "5000000"
+        }
+    });
+await player.PlayAsync();
 ```
 
 ### 3.3 RTSP / HLS 直播与并发开流限流

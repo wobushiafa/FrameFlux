@@ -97,6 +97,10 @@ struct FrameFlux.MediaD3D11TextureBuffer : System.IEquatable<FrameFlux.MediaD3D1
   constructor MediaD3D11TextureBuffer(System.IntPtr Texture, System.Int32 ArraySlice)
   property System.Int32 ArraySlice { get; init; }
   property System.IntPtr Texture { get; init; }
+class FrameFlux.MediaDecryptionOptions : System.IEquatable<FrameFlux.MediaDecryptionOptions>
+  constructor MediaDecryptionOptions()
+  property System.String? Key { get; init; }
+  property System.Collections.Generic.IReadOnlyDictionary<System.String, System.String>? Keys { get; init; }
 class FrameFlux.MediaDiagnostics : System.IEquatable<FrameFlux.MediaDiagnostics>
   constructor MediaDiagnostics(System.Boolean IsHardwareVideoDecodingActive, System.String VideoDecoderDiagnostics, System.Double ReadMilliseconds, System.Double DecodeMilliseconds, System.Int32 PerformanceSampleCount, System.String? LastError)
   property FrameFlux.MediaAudioDiagnostics Audio { get; init; }
@@ -145,6 +149,7 @@ enum FrameFlux.MediaLatencyMode : System.Int32
 class FrameFlux.MediaNetworkOptions : System.IEquatable<FrameFlux.MediaNetworkOptions>
   constructor MediaNetworkOptions()
   property System.TimeSpan? EndpointProbeTimeout { get; init; }
+  property System.Collections.Generic.IReadOnlyDictionary<System.String, System.String>? Headers { get; init; }
   property System.TimeSpan InitialBufferDuration { get; init; }
   property FrameFlux.MediaLatencyMode LatencyMode { get; init; }
   property System.TimeSpan? OpenTimeout { get; init; }
@@ -152,9 +157,12 @@ class FrameFlux.MediaNetworkOptions : System.IEquatable<FrameFlux.MediaNetworkOp
   property System.TimeSpan RebufferDuration { get; init; }
   property FrameFlux.MediaReconnectOptions Reconnect { get; init; }
   property FrameFlux.MediaTransport Transport { get; init; }
+  property System.String? UserAgent { get; init; }
 class FrameFlux.MediaOpenOptions : System.IEquatable<FrameFlux.MediaOpenOptions>
   constructor MediaOpenOptions()
+  property System.Collections.Generic.IReadOnlyDictionary<System.String, System.String>? AdditionalInputOptions { get; init; }
   property FrameFlux.MediaAudioOptions Audio { get; init; }
+  property FrameFlux.MediaDecryptionOptions? Decryption { get; init; }
   property FrameFlux.MediaNetworkOptions Network { get; init; }
   property FrameFlux.MediaSessionSharingMode SessionSharing { get; init; }
   property FrameFlux.MediaVideoOptions Video { get; init; }

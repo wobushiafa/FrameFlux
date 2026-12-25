@@ -80,6 +80,83 @@ public sealed class SharedMediaSessionPoolTests
     }
 
     [Fact]
+    public async Task SharedMode_MatchesDictionaryOptionsByValueAndIsolatesExternalMutation()
+    {
+        var created = 0;
+        var pool = new SharedMediaSessionPool();
+        var source = MediaSource.Parse("https://example.com/live/channel.m3u8");
+        IFfmpegMediaSession Create(MediaOpenOptions options)
+        {
+            created++;
+            return new TrackingSession(source, options);
+        }
+
+        var firstHeaders = new Dictionary<string, string>
+        {
+            ["Referer"] = "https://example.com",
+            ["X-Auth"] = "token-1"
+        };
+        var firstOptions = new MediaOpenOptions
+        {
+            SessionSharing = MediaSessionSharingMode.Shared,
+            Network = new MediaNetworkOptions
+            {
+                UserAgent = "SharedClient/1.0",
+                Headers = firstHeaders
+            },
+            Decryption = new MediaDecryptionOptions
+            {
+                Key = "0123456789abcdef0123456789abcdef"
+            },
+            AdditionalInputOptions = new Dictionary<string, string>
+            {
+                ["probesize"] = "1000000"
+            }
+        };
+        var matchingSecondOptions = new MediaOpenOptions
+        {
+            SessionSharing = MediaSessionSharingMode.Shared,
+            Network = new MediaNetworkOptions
+            {
+                UserAgent = "SharedClient/1.0",
+                Headers = new Dictionary<string, string>
+                {
+                    ["x-auth"] = "token-1",
+                    ["referer"] = "https://example.com"
+                }
+            },
+            Decryption = new MediaDecryptionOptions
+            {
+                Key = "0123456789ABCDEF0123456789ABCDEF"
+            },
+            AdditionalInputOptions = new Dictionary<string, string>
+            {
+                ["probesize"] = "1000000"
+            }
+        };
+        var differentKeyOptions = matchingSecondOptions with
+        {
+            Decryption = new MediaDecryptionOptions
+            {
+                Key = "fedcba9876543210fedcba9876543210"
+            }
+        };
+
+        var first = pool.Acquire(source, firstOptions, 1d, false, () => Create(firstOptions));
+        // Mutating caller's dictionary after Acquire must not corrupt pool key lookup or disposal.
+        firstHeaders["X-Auth"] = "mutated-token";
+
+        var second = pool.Acquire(source, matchingSecondOptions, 1d, false, () => Create(matchingSecondOptions));
+        var third = pool.Acquire(source, differentKeyOptions, 1d, false, () => Create(differentKeyOptions));
+
+        Assert.Equal(2, created);
+
+        await first.DisposeAsync();
+        await second.DisposeAsync();
+        await third.DisposeAsync();
+    }
+
+    [Fact]
     public async Task SharedMode_DisposesPhysicalSessionAfterLastLease()
     {
         var pool = new SharedMediaSessionPool();

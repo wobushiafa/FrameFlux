@@ -82,6 +82,7 @@ internal sealed class FfmpegDecoder : IDisposable
 
         var result = FrameFluxFFmpegNative.OpenDecoder(
             nativeOptions,
+            options.InputOptions,
             cancellationToken,
             out var session);
         _session = session;

@@ -58,7 +58,8 @@ internal static class FfmpegPlaybackPolicy
             Volume = options.Volume,
             IsMuted = options.IsMuted,
             ForceOpaqueAlpha = options.ForceOpaqueAlpha,
-            ScaleQuality = options.ScaleQuality
+            ScaleQuality = options.ScaleQuality,
+            InputOptions = options.InputOptions
         };
 
     internal static bool NativeFrameMatchesDeliveryMode(

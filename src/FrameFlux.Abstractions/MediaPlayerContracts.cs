@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace FrameFlux;
 
 public interface IMediaPlayer : IAsyncDisposable
@@ -95,6 +97,20 @@ public sealed record MediaOpenOptions
 
     public MediaAudioOptions Audio { get; init; } = new();
 
+    /// <summary>
+    /// Optional decryption configuration for encrypted media containers or streams
+    /// (for example MP4/fMP4 CENC streams decrypted by FFmpeg).
+    /// </summary>
+    public MediaDecryptionOptions? Decryption { get; init; }
+
+    /// <summary>
+    /// Optional backend-specific input, protocol, or demuxer options forwarded when opening the stream
+    /// (for example FFmpeg <c>avformat_open_input</c> options such as <c>probesize</c>,
+    /// <c>analyzeduration</c>, <c>cookies</c>, or <c>http_proxy</c>).
+    /// Engines that do not recognize an option ignore it.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? AdditionalInputOptions { get; init; }
+
     public void Validate()
     {
         RuntimeCompat.NotNull(Network, nameof(Network));
@@ -111,7 +127,219 @@ public sealed record MediaOpenOptions
         Network.Validate();
         Video.Validate();
         Audio.Validate();
+        Decryption?.Validate();
+        ValidateAdditionalInputOptions(AdditionalInputOptions);
     }
+
+    public bool Equals(MediaOpenOptions? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        return SessionSharing == other.SessionSharing &&
+            EqualityComparer<MediaNetworkOptions>.Default.Equals(Network, other.Network) &&
+            EqualityComparer<MediaVideoOptions>.Default.Equals(Video, other.Video) &&
+            EqualityComparer<MediaAudioOptions>.Default.Equals(Audio, other.Audio) &&
+            EqualityComparer<MediaDecryptionOptions?>.Default.Equals(
+                MediaDecryptionOptions.NormalizeForEquality(Decryption),
+                MediaDecryptionOptions.NormalizeForEquality(other.Decryption)) &&
+            MediaOptionHelpers.DictionaryEquals(
+                AdditionalInputOptions,
+                other.AdditionalInputOptions,
+                StringComparer.Ordinal,
+                StringComparer.Ordinal);
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(SessionSharing);
+        hash.Add(Network);
+        hash.Add(Video);
+        hash.Add(Audio);
+        hash.Add(MediaDecryptionOptions.NormalizeForEquality(Decryption));
+        hash.Add(MediaOptionHelpers.GetDictionaryHashCode(
+            AdditionalInputOptions,
+            StringComparer.Ordinal,
+            StringComparer.Ordinal));
+        return hash.ToHashCode();
+    }
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("SessionSharing = ").Append(SessionSharing);
+        builder.Append(", Network = ").Append(Network);
+        builder.Append(", Video = ").Append(Video);
+        builder.Append(", Audio = ").Append(Audio);
+        builder.Append(", Decryption = ").Append(Decryption);
+        builder.Append(", AdditionalInputOptions = ");
+        MediaOptionHelpers.AppendRedactedDictionary(builder, AdditionalInputOptions);
+        return true;
+    }
+
+    private static void ValidateAdditionalInputOptions(
+        IReadOnlyDictionary<string, string>? options)
+    {
+        if (options is null)
+        {
+            return;
+        }
+
+        foreach (var pair in options)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key))
+            {
+                throw new ArgumentException(
+                    "Additional input option names cannot be null, empty, or whitespace.",
+                    nameof(AdditionalInputOptions));
+            }
+
+            if (MediaOptionHelpers.ContainsLineBreakOrNull(pair.Key))
+            {
+                throw new ArgumentException(
+                    $"Additional input option name '{pair.Key}' contains invalid control characters.",
+                    nameof(AdditionalInputOptions));
+            }
+
+            if (pair.Value is null)
+            {
+                throw new ArgumentException(
+                    $"Additional input option '{pair.Key}' cannot have a null value.",
+                    nameof(AdditionalInputOptions));
+            }
+
+            if (pair.Value.IndexOf('\0') >= 0)
+            {
+                throw new ArgumentException(
+                    $"Additional input option '{pair.Key}' cannot contain null characters.",
+                    nameof(AdditionalInputOptions));
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Decryption parameters for encrypted media containers or streams
+/// (for example MP4/fMP4 CENC streams decrypted by FFmpeg).
+/// </summary>
+public sealed record MediaDecryptionOptions
+{
+    /// <summary>
+    /// Optional default hexadecimal decryption key (for example a 32-character / 16-byte AES-128 CENC key),
+    /// mapped to FFmpeg's <c>decryption_key</c> option.
+    /// </summary>
+    public string? Key { get; init; }
+
+    /// <summary>
+    /// Optional per-KID hexadecimal decryption keys (<c>KID -&gt; Key</c>),
+    /// mapped to FFmpeg's <c>decryption_keys</c> option.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Keys { get; init; }
+
+    internal bool IsEmpty => Key is null && (Keys is null || Keys.Count == 0);
+
+    internal static MediaDecryptionOptions? NormalizeForEquality(MediaDecryptionOptions? options) =>
+        options is { IsEmpty: false } ? options : null;
+
+    internal void Validate()
+    {
+        if (Key is not null)
+        {
+            ValidateHexKey(Key, nameof(Key));
+        }
+
+        if (Keys is not null)
+        {
+            var seenKids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in Keys)
+            {
+                ValidateHexKey(pair.Key, nameof(Keys));
+                ValidateHexKey(pair.Value, nameof(Keys));
+                if (!seenKids.Add(pair.Key))
+                {
+                    throw new ArgumentException(
+                        "Duplicate decryption key identifier detected.",
+                        nameof(Keys));
+                }
+            }
+        }
+    }
+
+    public bool Equals(MediaDecryptionOptions? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        return string.Equals(Key, other.Key, StringComparison.OrdinalIgnoreCase) &&
+            MediaOptionHelpers.DictionaryEquals(
+                Keys,
+                other.Keys,
+                StringComparer.OrdinalIgnoreCase,
+                StringComparer.OrdinalIgnoreCase);
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Key, StringComparer.OrdinalIgnoreCase);
+        hash.Add(MediaOptionHelpers.GetDictionaryHashCode(
+            Keys,
+            StringComparer.OrdinalIgnoreCase,
+            StringComparer.OrdinalIgnoreCase));
+        return hash.ToHashCode();
+    }
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Key = ").Append(Key is null ? "null" : "[Redacted]");
+        builder.Append(", Keys = ");
+        MediaOptionHelpers.AppendRedactedDictionary(builder, Keys);
+        return true;
+    }
+
+    private static void ValidateHexKey(string? value, string parameterName)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException(
+                "Decryption keys must be non-empty even-length hexadecimal strings.",
+                parameterName);
+        }
+
+        if ((value.Length & 1) != 0)
+        {
+            throw new ArgumentException(
+                "Decryption keys must have an even number of hexadecimal characters.",
+                parameterName);
+        }
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (!IsHexDigit(value[i]))
+            {
+                throw new ArgumentException(
+                    "Decryption keys must contain only hexadecimal characters (0-9, a-f, A-F).",
+                    parameterName);
+            }
+        }
+    }
+
+    private static bool IsHexDigit(char c) =>
+        c is (>= '0' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F');
 }
 
 public sealed record MediaNetworkOptions
@@ -127,6 +355,16 @@ public sealed record MediaNetworkOptions
     public MediaReconnectOptions Reconnect { get; init; } = new();
     public MediaLatencyMode LatencyMode { get; init; } = MediaLatencyMode.Default;
 
+    /// <summary>
+    /// Optional custom User-Agent string sent with network requests (for example HTTP/HTTPS/RTSP).
+    /// </summary>
+    public string? UserAgent { get; init; }
+
+    /// <summary>
+    /// Optional custom HTTP request headers (for example <c>Referer</c>, <c>Cookie</c>, or <c>Authorization</c>).
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
+
     internal void Validate()
     {
         ValidateEnum(Transport, nameof(Transport));
@@ -138,6 +376,151 @@ public sealed record MediaNetworkOptions
         ValidateBufferDuration(RebufferDuration, nameof(RebufferDuration));
         RuntimeCompat.NotNull(Reconnect, nameof(Reconnect));
         Reconnect.Validate();
+        ValidateUserAgent(UserAgent);
+        ValidateHeaders(Headers);
+    }
+
+    public bool Equals(MediaNetworkOptions? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        return Transport == other.Transport &&
+            OpenTimeout == other.OpenTimeout &&
+            EndpointProbeTimeout == other.EndpointProbeTimeout &&
+            ReadTimeout == other.ReadTimeout &&
+            InitialBufferDuration == other.InitialBufferDuration &&
+            RebufferDuration == other.RebufferDuration &&
+            EqualityComparer<MediaReconnectOptions>.Default.Equals(Reconnect, other.Reconnect) &&
+            LatencyMode == other.LatencyMode &&
+            string.Equals(UserAgent, other.UserAgent, StringComparison.Ordinal) &&
+            MediaOptionHelpers.DictionaryEquals(
+                Headers,
+                other.Headers,
+                StringComparer.OrdinalIgnoreCase,
+                StringComparer.Ordinal);
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Transport);
+        hash.Add(OpenTimeout);
+        hash.Add(EndpointProbeTimeout);
+        hash.Add(ReadTimeout);
+        hash.Add(InitialBufferDuration);
+        hash.Add(RebufferDuration);
+        hash.Add(Reconnect);
+        hash.Add(LatencyMode);
+        hash.Add(UserAgent, StringComparer.Ordinal);
+        hash.Add(MediaOptionHelpers.GetDictionaryHashCode(
+            Headers,
+            StringComparer.OrdinalIgnoreCase,
+            StringComparer.Ordinal));
+        return hash.ToHashCode();
+    }
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Transport = ").Append(Transport);
+        builder.Append(", OpenTimeout = ").Append(OpenTimeout);
+        builder.Append(", EndpointProbeTimeout = ").Append(EndpointProbeTimeout);
+        builder.Append(", ReadTimeout = ").Append(ReadTimeout);
+        builder.Append(", InitialBufferDuration = ").Append(InitialBufferDuration);
+        builder.Append(", RebufferDuration = ").Append(RebufferDuration);
+        builder.Append(", Reconnect = ").Append(Reconnect);
+        builder.Append(", LatencyMode = ").Append(LatencyMode);
+        builder.Append(", UserAgent = ").Append(UserAgent);
+        builder.Append(", Headers = ");
+        MediaOptionHelpers.AppendRedactedDictionary(builder, Headers);
+        return true;
+    }
+
+    private static void ValidateUserAgent(string? userAgent)
+    {
+        if (userAgent is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(userAgent))
+        {
+            throw new ArgumentException(
+                "User-Agent cannot be empty or whitespace.",
+                nameof(UserAgent));
+        }
+
+        if (MediaOptionHelpers.ContainsLineBreakOrNull(userAgent))
+        {
+            throw new ArgumentException(
+                "User-Agent cannot contain CR, LF, or null characters.",
+                nameof(UserAgent));
+        }
+    }
+
+    private static void ValidateHeaders(IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null)
+        {
+            return;
+        }
+
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in headers)
+        {
+            if (string.IsNullOrEmpty(pair.Key) || !IsValidHttpHeaderName(pair.Key))
+            {
+                throw new ArgumentException(
+                    $"Invalid HTTP header name '{pair.Key}'.",
+                    nameof(Headers));
+            }
+
+            if (!seenNames.Add(pair.Key))
+            {
+                throw new ArgumentException(
+                    $"Duplicate HTTP header name '{pair.Key}'.",
+                    nameof(Headers));
+            }
+
+            if (pair.Value is null)
+            {
+                throw new ArgumentException(
+                    $"HTTP header '{pair.Key}' cannot have a null value.",
+                    nameof(Headers));
+            }
+
+            if (MediaOptionHelpers.ContainsLineBreakOrNull(pair.Value))
+            {
+                throw new ArgumentException(
+                    $"HTTP header '{pair.Key}' cannot contain CR, LF, or null characters.",
+                    nameof(Headers));
+            }
+        }
+    }
+
+    private static bool IsValidHttpHeaderName(string name)
+    {
+        for (var i = 0; i < name.Length; i++)
+        {
+            var c = name[i];
+            var isTokenChar =
+                c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or
+                    '!' or '#' or '$' or '%' or '&' or '\'' or '*' or '+' or '-' or '.' or
+                    '^' or '_' or '`' or '|' or '~';
+            if (!isTokenChar)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void ValidateBufferDuration(TimeSpan value, string parameterName)
@@ -157,6 +540,141 @@ public sealed record MediaNetworkOptions
     {
         if (!RuntimeCompat.IsDefined(value))
             throw new ArgumentOutOfRangeException(parameterName, value, "Unsupported enum value.");
+    }
+}
+
+internal static class MediaOptionHelpers
+{
+    internal static bool ContainsLineBreakOrNull(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (value[i] is '\r' or '\n' or '\0')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool DictionaryEquals(
+        IReadOnlyDictionary<string, string>? left,
+        IReadOnlyDictionary<string, string>? right,
+        StringComparer keyComparer,
+        StringComparer valueComparer)
+    {
+        var leftCount = left?.Count ?? 0;
+        var rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount)
+        {
+            return false;
+        }
+
+        if (leftCount == 0)
+        {
+            return true;
+        }
+
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        return ContainsAllEntries(left!, right!, keyComparer, valueComparer) &&
+            ContainsAllEntries(right!, left!, keyComparer, valueComparer);
+    }
+
+    private static bool ContainsAllEntries(
+        IReadOnlyDictionary<string, string> source,
+        IReadOnlyDictionary<string, string> target,
+        StringComparer keyComparer,
+        StringComparer valueComparer)
+    {
+        foreach (var pair in source)
+        {
+            if (!TryGetValueWithComparer(target, pair.Key, keyComparer, out var targetValue) ||
+                !valueComparer.Equals(pair.Value, targetValue))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static int GetDictionaryHashCode(
+        IReadOnlyDictionary<string, string>? dictionary,
+        StringComparer keyComparer,
+        StringComparer valueComparer)
+    {
+        if (dictionary is null || dictionary.Count == 0)
+        {
+            return 0;
+        }
+
+        var sum = 0;
+        foreach (var pair in dictionary)
+        {
+            var entryHash = HashCode.Combine(
+                pair.Key is null ? 0 : keyComparer.GetHashCode(pair.Key),
+                pair.Value is null ? 0 : valueComparer.GetHashCode(pair.Value));
+            unchecked
+            {
+                sum += entryHash;
+            }
+        }
+
+        return HashCode.Combine(dictionary.Count, sum);
+    }
+
+    internal static void AppendRedactedDictionary(
+        StringBuilder builder,
+        IReadOnlyDictionary<string, string>? dictionary)
+    {
+        if (dictionary is null)
+        {
+            builder.Append("null");
+            return;
+        }
+
+        if (dictionary.Count == 0)
+        {
+            builder.Append("[]");
+            return;
+        }
+
+        builder.Append('[').Append(dictionary.Count).Append(" redacted]");
+    }
+
+    private static bool TryGetValueWithComparer(
+        IReadOnlyDictionary<string, string> dictionary,
+        string key,
+        StringComparer keyComparer,
+        out string? value)
+    {
+        if (dictionary is Dictionary<string, string> concrete &&
+            Equals(concrete.Comparer, keyComparer))
+        {
+            return concrete.TryGetValue(key, out value);
+        }
+
+        if (dictionary.TryGetValue(key, out value))
+        {
+            return true;
+        }
+
+        foreach (var pair in dictionary)
+        {
+            if (keyComparer.Equals(pair.Key, key))
+            {
+                value = pair.Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
     }
 }
 

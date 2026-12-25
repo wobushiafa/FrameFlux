@@ -54,6 +54,7 @@ internal sealed class NativeFfmpegPacketReader : IDisposable
 
         var result = FrameFluxFFmpegNative.OpenPacketReader(
             nativeOptions,
+            options.InputOptions,
             cancellationToken,
             out var session);
         _session = session;

@@ -373,6 +373,7 @@ public sealed class FfmpegMediaPlayer : IMediaPlayer
         RuntimeCompat.NotNull(source, nameof(source));
         var resolvedOptions = options ?? new MediaOpenOptions();
         resolvedOptions.Validate();
+        resolvedOptions = FFmpegInputOptionPolicy.CreateImmutableOptionsSnapshot(resolvedOptions);
 
         await _commands.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
