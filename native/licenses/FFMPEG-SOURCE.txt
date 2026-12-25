@@ -31,13 +31,16 @@ cpu_features archive SHA256: ab2463f2d38fcaff1ce806be8e4c91333449931f5e02009d543
 OpenSSL 3.5.7 archive SHA256: d71a811bfbd9153d7b30cbe476263302ee4b04a9a47ffea6e6a782326805c93f.
 
 Linux x64 build: FFmpeg n9.0.1 directly from the included source archive,
-without FFmpegKit. Ubuntu 22.04, GCC 11.4, NASM 2.15.05, glibc baseline 2.35.
+without FFmpegKit. Ubuntu 16.04 (glibc 2.23 environment; highest required glibc
+symbol version is 2.17), Clang 10.0.0 + ld.lld, NASM 2.16.03, linked against
+libva 2.14.0 (VA-API 1.14 / libva.so.2), libdrm 2.4.91, and GnuTLS 3.4.10 (GNUTLS_3_4).
 Build recipe and records: source-build/linux (native/build/linux in the repository).
-Configuration: --prefix=/out --target-os=linux --arch=x86_64
---enable-shared --disable-static --enable-version3 --disable-programs --disable-doc
---disable-debug --disable-avdevice --disable-autodetect --enable-pthreads
---enable-network --enable-vaapi --enable-libdrm --enable-gnutls.
-Target systems supply libva 2.14+, libva-drm, libdrm, GnuTLS 3.7.3+ and glibc 2.35+.
+Configuration: --prefix=/out --target-os=linux --arch=x86_64 --cc=clang --cxx=clang++
+--extra-cflags=-DGNUTLS_PK_ECDSA=GNUTLS_PK_EC --enable-shared --disable-static
+--enable-version3 --disable-programs --disable-doc --disable-debug --disable-avdevice
+--disable-autodetect --enable-pthreads --enable-network --enable-vaapi
+--enable-libdrm --enable-gnutls.
+Target systems supply libva.so.2 (2.x), libva-drm.so.2, libdrm.so.2, GnuTLS 3.4+ (libgnutls.so.30) and glibc 2.17+.
 
 Linux x86 build: FFmpeg n9.0.1 directly from the included source archive,
 without FFmpegKit. Ubuntu 22.04, GCC 11.4 multilib (-m32), NASM 2.15.05, glibc baseline 2.35.
