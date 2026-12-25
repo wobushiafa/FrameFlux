@@ -8,6 +8,7 @@ TestResults/
 .vs/
 .vscode/
 .idea/
+.claude/
 *.suo
 *.user
 *.userosscache
