@@ -1,0 +1,86 @@
+@using FrameFlux
+@using FrameFlux.AwAUI
+
+<div class="ff-demo-page">
+    <div class="ff-demo-header">
+        <div class="ff-demo-brand">
+            <text class="ff-demo-title">FrameFlux · AwAUI</text>
+            <text class="ff-demo-subtitle">FFmpeg / WebRTC / Capture · GpuComposition / NativeSurface / SoftwareBitmap</text>
+        </div>
+        <div class="ff-demo-status-badges">
+            <text class="ff-badge">@_controller.State</text>
+            <text class="ff-badge">@(_controller.EffectivePresentationMode?.ToString() ?? "Idle")</text>
+            <text class="ff-badge">@(_controller.IsHardwareVideoDecodingActive ? "HW Decode" : "SW/Idle")</text>
+        </div>
+    </div>
+
+    <div class="ff-demo-source-bar">
+        <input class="ff-source-input"
+               @bind="_sourceText"
+               placeholder="输入本地文件路径、HTTP(S)/HLS/RTSP、WebRTC(WHEP/go2rtc) 或 capture://video/0"
+               @onsubmit="OpenAndPlay" />
+        <Button IsAccent="true" @onclick="OpenAndPlay">播放</Button>
+        <Button @onclick="TogglePause">@(_controller.State == MediaPlaybackState.Paused ? "继续" : "暂停")</Button>
+        <Button @onclick="StopPlayback">停止</Button>
+        <Button @onclick="CaptureSnapshot">截图</Button>
+    </div>
+
+    <div class="ff-demo-stage">
+        <MediaView Controller="@_controller"
+                   PlayerFactory="@_playerFactory"
+                   Source="@_activeSource.Value"
+                   OpenOptions="@_openOptions"
+                   PresentationMode="@_presentationMode.Value"
+                   Stretch="@_stretch.Value"
+                   VideoRotation="@_rotation.Value"
+                   IsMirrored="@_isMirrored.Value"
+                   IsMuted="@_isMuted.Value"
+                   IsLooping="@_isLooping.Value"
+                   PlaybackRate="@_playbackRate.Value"
+                   AutoPlay="true"
+                   Background="#090d16"
+                   Overlay="@BuildOverlay()"
+                   Style="width: 100%; height: 100%; border-radius: 10px;" />
+    </div>
+
+    <div class="ff-demo-controls">
+        <div class="ff-control-group">
+            <text class="ff-group-label">呈现模式</text>
+            <Button IsAccent="@(_presentationMode.Value == MediaVideoPresentationMode.Automatic)" @onclick="() => SetMode(MediaVideoPresentationMode.Automatic)">Auto</Button>
+            <Button IsAccent="@(_presentationMode.Value == MediaVideoPresentationMode.GpuComposition)" @onclick="() => SetMode(MediaVideoPresentationMode.GpuComposition)">GPU</Button>
+            <Button IsAccent="@(_presentationMode.Value == MediaVideoPresentationMode.NativeSurface)" @onclick="() => SetMode(MediaVideoPresentationMode.NativeSurface)">Native</Button>
+            <Button IsAccent="@(_presentationMode.Value == MediaVideoPresentationMode.SoftwareBitmap)" @onclick="() => SetMode(MediaVideoPresentationMode.SoftwareBitmap)">Software</Button>
+        </div>
+
+        <div class="ff-control-group">
+            <text class="ff-group-label">拉伸</text>
+            <Button IsAccent="@(_stretch.Value == MediaVideoStretch.Uniform)" @onclick="() => SetStretch(MediaVideoStretch.Uniform)">Uniform</Button>
+            <Button IsAccent="@(_stretch.Value == MediaVideoStretch.UniformToFill)" @onclick="() => SetStretch(MediaVideoStretch.UniformToFill)">FillCrop</Button>
+            <Button IsAccent="@(_stretch.Value == MediaVideoStretch.Fill)" @onclick="() => SetStretch(MediaVideoStretch.Fill)">Fill</Button>
+            <Button IsAccent="@(_stretch.Value == MediaVideoStretch.None)" @onclick="() => SetStretch(MediaVideoStretch.None)">None</Button>
+        </div>
+
+        <div class="ff-control-group">
+            <text class="ff-group-label">变换 / 浮层</text>
+            <Button IsAccent="@(_rotation.Value != MediaVideoRotation.Auto)" @onclick="CycleRotation">旋转: @_rotation.Value</Button>
+            <Button IsAccent="@_isMirrored.Value" @onclick="ToggleMirror">@(_isMirrored.Value ? "镜像: 开" : "镜像: 关")</Button>
+            <Button IsAccent="@_showOverlay.Value" @onclick="ToggleOverlay">@(_showOverlay.Value ? "浮层: 开" : "浮层: 关")</Button>
+            <Button IsAccent="@_isMuted.Value" @onclick="ToggleMute">@(_isMuted.Value ? "静音: 开" : "静音: 关")</Button>
+            <Button IsAccent="@(Math.Abs(_playbackRate.Value - 1d) > 0.01d)" @onclick="CycleSpeed">倍速: @_playbackRate.Value.ToString("0.0#")x</Button>
+            <Button IsAccent="@_isLooping.Value" @onclick="ToggleLoop">@(_isLooping.Value ? "循环: 开" : "循环: 关")</Button>
+        </div>
+    </div>
+
+    <div class="ff-demo-footer">
+        <text class="ff-diag-line">@BuildStreamMetricsText()</text>
+        <text class="ff-diag-line">@BuildPipelineDiagnosticsText()</text>
+        @if (!string.IsNullOrEmpty(_statusNote.Value))
+        {
+            <text class="ff-status-note">@_statusNote.Value</text>
+        }
+        @if (_controller.LastError is { } err)
+        {
+            <text class="ff-error-line">错误 [@err.Code]: @err.Message</text>
+        }
+    </div>
+</div>

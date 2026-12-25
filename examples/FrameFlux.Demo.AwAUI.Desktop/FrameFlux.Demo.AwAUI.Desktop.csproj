@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <FrameFluxCopyNativeAssets>true</FrameFluxCopyNativeAssets>
+    <IsPackable>false</IsPackable>
+    <PublishAot Condition="'$(EnableNativeAot)' == 'true'">true</PublishAot>
+    <RuntimeIdentifier Condition="'$(DesktopRuntimeIdentifier)' != ''">$(DesktopRuntimeIdentifier)</RuntimeIdentifier>
+    <AwAUIDesktopTargetOS Condition="'$(DesktopRuntimeIdentifier)' != '' and $([System.String]::Copy('$(DesktopRuntimeIdentifier)').StartsWith('win'))">Windows</AwAUIDesktopTargetOS>
+    <AwAUIDesktopTargetOS Condition="'$(DesktopRuntimeIdentifier)' != '' and $([System.String]::Copy('$(DesktopRuntimeIdentifier)').StartsWith('osx'))">macOS</AwAUIDesktopTargetOS>
+    <AwAUIDesktopTargetOS Condition="'$(DesktopRuntimeIdentifier)' != '' and $([System.String]::Copy('$(DesktopRuntimeIdentifier)').StartsWith('linux'))">Linux</AwAUIDesktopTargetOS>
+    <!-- Portable (RID-less) builds keep all desktop backends so a Windows-built output also runs in WSL/Linux. -->
+    <AwAUIDesktopTargetOS Condition="'$(RuntimeIdentifier)' == '' and '$(PublishAot)' != 'true'">All</AwAUIDesktopTargetOS>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FrameFlux.Demo.AwAUI\FrameFlux.Demo.AwAUI.csproj" />
+    <PackageReference Include="AwAUI.Desktop.App" />
+    <PackageReference Include="AwAUI.DevTools" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(AwAUIDesktopTargetOS)' != 'Linux' and '$(AwAUIDesktopTargetOS)' != 'All'">
+    <Compile Remove="LinuxDesktopBootstrapShim.cs" />
+  </ItemGroup>
+
+  <Target Name="ReplaceAwAuiLinuxBootstrap"
+          BeforeTargets="BeforeCompile;CoreCompile"
+          Condition="'$(AwAUIDesktopTargetOS)' == 'Linux' or '$(AwAUIDesktopTargetOS)' == 'All'">
+    <ItemGroup>
+      <Compile Remove="@(Compile)" Condition="'%(Compile.Filename)%(Compile.Extension)' == 'AwAUI.Desktop.Linux.Bootstrap.cs'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(PublishAot)' != 'true' and '$(FrameFluxNativeRuntimeIdentifier)' != 'linux-x64' and Exists('..\..\native\artifacts\runtimes\linux-x64\native')">
+    <Content Include="..\..\native\artifacts\runtimes\linux-x64\native\*"
+             Link="runtimes\linux-x64\native\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
