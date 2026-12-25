@@ -109,15 +109,15 @@ public sealed class WebRtcLinuxDmaBufTests
     [Fact]
     public async Task WebRtcMediaPlayer_DmaBuf_DeliverFrame_PresentsDirectly_Or_FallsBackAfterThreeFailures()
     {
-        await using var player = new WebRtcMediaPlayer();
+        using var decoder = new FfmpegWebRtcVideoDecoder();
+        await using var player = new WebRtcMediaPlayer(new WebRtcPlayerOptions
+        {
+            VideoDecoder = decoder
+        });
         var acceptingOutput = new MockDmaBufVideoOutput(acceptFrames: true);
         player.VideoOutput = acceptingOutput;
 
-        var decoder = player.GetType()
-            .GetField("_decoder", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?.GetValue(player) as FfmpegWebRtcVideoDecoder;
-        Assert.NotNull(decoder);
-        decoder.CanOutputDmaBuf = true;
+        Assert.True(decoder.CanOutputDmaBuf);
 
         player.GetType()
             .GetField("_state", BindingFlags.NonPublic | BindingFlags.Instance)

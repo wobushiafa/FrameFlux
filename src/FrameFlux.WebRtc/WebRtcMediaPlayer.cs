@@ -547,15 +547,13 @@ public sealed class WebRtcMediaPlayer : IMediaPlayer, ISharedWebRtcConsumer
         }
 
         var output = _videoOutput;
-        var wantsD3D11 = OperatingSystem.IsWindows() &&
-            (output?.PreferredFrameStorage == MediaFrameStorageKind.D3D11Texture
-            || (output?.Supports(MediaFrameStorageKind.D3D11Texture, MediaPixelFormat.Unknown) ?? false));
+        var wantsD3D11 = output?.PreferredFrameStorage == MediaFrameStorageKind.D3D11Texture
+            || (output?.Supports(MediaFrameStorageKind.D3D11Texture, MediaPixelFormat.Unknown) ?? false);
         _decoder.CanOutputD3D11Texture = wantsD3D11;
         if (_decoder is FfmpegWebRtcVideoDecoder ffmpegDecoder)
         {
-            var wantsDmaBuf = OperatingSystem.IsLinux() &&
-                (output?.PreferredFrameStorage == MediaFrameStorageKind.DmaBuf
-                || (output?.Supports(MediaFrameStorageKind.DmaBuf, MediaPixelFormat.Unknown) ?? false));
+            var wantsDmaBuf = output?.PreferredFrameStorage == MediaFrameStorageKind.DmaBuf
+                || (output?.Supports(MediaFrameStorageKind.DmaBuf, MediaPixelFormat.Unknown) ?? false);
             ffmpegDecoder.CanOutputDmaBuf = wantsDmaBuf;
         }
 #if ANDROID

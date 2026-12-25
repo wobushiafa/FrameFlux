@@ -357,6 +357,15 @@ public sealed class MediaViewHeadlessTests
                             static () => new Rendering.Windows.WindowsD3D11NativeSurfaceOutput()),
                         replaceExisting: true);
                 }
+                else if (OperatingSystem.IsLinux())
+                {
+                    AwAuiPlatformMediaOutputRegistry.RegisterFactory(
+                        platformKey,
+                        static () => new AwAuiPlatformMediaOutputs(
+                            new Rendering.Linux.LinuxDmaBufGpuCompositionOutput(),
+                            static () => new Rendering.Linux.LinuxX11NativeSurfaceOutput()),
+                        replaceExisting: true);
+                }
             }
         }
     }
@@ -426,6 +435,15 @@ public sealed class MediaViewHeadlessTests
                     static () => new AwAuiPlatformMediaOutputs(
                         new Rendering.Windows.WindowsD3D11GpuCompositionOutput(),
                         static () => new Rendering.Windows.WindowsD3D11NativeSurfaceOutput()),
+                    replaceExisting: true);
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                AwAuiPlatformMediaOutputRegistry.RegisterFactory(
+                    platformKey,
+                    static () => new AwAuiPlatformMediaOutputs(
+                        new Rendering.Linux.LinuxDmaBufGpuCompositionOutput(),
+                        static () => new Rendering.Linux.LinuxX11NativeSurfaceOutput()),
                     replaceExisting: true);
             }
         }

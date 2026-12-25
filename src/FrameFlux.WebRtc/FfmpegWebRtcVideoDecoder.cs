@@ -781,6 +781,17 @@ public sealed class FfmpegWebRtcVideoDecoder : IWebRtcVideoDecoder
         var backendDeviceTypeName = isWindows ? "d3d11va" : "vaapi";
         var fallbackDeviceType = isWindows ? 7 : 3;
 
+        if (!IsSupported)
+        {
+            if (DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired)
+            {
+                throw new InvalidOperationException(
+                    $"Hardware decoding ({backendDisplayName}) is required by policy, but native FFmpeg libraries are not available.");
+            }
+
+            return false;
+        }
+
         if (_codecContext != IntPtr.Zero && _currentCodec == codec)
         {
             if (DecodingPolicy == MediaVideoDecodingPolicy.HardwareRequired && !IsHardwareAccelerated)
